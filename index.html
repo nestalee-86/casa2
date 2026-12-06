@@ -133,7 +133,7 @@
     <!-- RECETAS -->
     <div id="t-recipes" class="hidden">
       <div class="card">
-        <h2>Nueva receta</h2>
+        <h2 id="rTitle">Nueva receta</h2>
         <form id="recipeForm" style="display:grid;gap:8px">
           <input id="rName" placeholder="Nombre (ej. Lentejas con verduras)" required>
           <div class="row">
@@ -142,7 +142,10 @@
             <label><input type="checkbox" name="rMeal" value="cena" checked> Cena</label>
           </div>
           <textarea id="rIngs" rows="5" placeholder="Un ingrediente por línea: nombre, cantidad, unidad&#10;lentejas, 0.25, kg&#10;zanahoria, 2, ud&#10;cebolla, 1, ud"></textarea>
-          <button class="btn">Guardar receta</button>
+          <div class="row">
+            <button class="btn" id="rSubmit">Guardar receta</button>
+            <button type="button" class="btn ghost hidden" id="rCancel">Cancelar edición</button>
+          </div>
         </form>
         <div class="mute">Para 2 personas. La cantidad va en la misma unidad que uses en el inventario.</div>
       </div>
@@ -348,12 +351,13 @@ async function loadRecipes() {
     const rate = el('select', { onchange: async () => { await run(sb.from('recipes').update({ rating: +rate.value || null }).eq('id', r.id)); loadRecipes(); } },
       el('option', { value: '', textContent: '★ ?' }),
       ...[1, 2, 3, 4, 5].map(n => el('option', { value: n, textContent: '★'.repeat(n), selected: r.rating === n })));
+    const edit = el('button', { className: 'btn ghost', textContent: '✎', title: 'Editar', onclick: () => startEdit(r) });
     const del = el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => {
       if (!confirm('¿Borrar "' + r.name + '"?')) return;
       await run(sb.from('recipes').delete().eq('id', r.id)); loadRecipes(); } });
     return el('li', {}, el('div', {}, el('strong', { textContent: r.name }),
       el('div', { className: 'mute', textContent: (r.meals || []).join(' · ') }),
-      el('div', { className: 'mute', textContent: ings })), el('div', { className: 'row' }, rate, del));
+      el('div', { className: 'mute', textContent: ings })), el('div', { className: 'row' }, rate, edit, del));
   }));
   $('tasteList').replaceChildren(...tastes.map(t => el('li', {},
     el('span', { textContent: ({ 2: '😍 ', 1: '🙂 ', '-1': '😕 ', '-2': '🚫 ' })[t.level] + t.name }),
@@ -369,16 +373,40 @@ $('recipeForm').onsubmit = async e => {
   const meals = [...document.querySelectorAll('input[name=rMeal]:checked')].map(c => c.value);
   if (!meals.length) return say('Elige al menos un momento del día.');
   const lines = $('rIngs').value.split('\n').map(l => l.trim()).filter(Boolean);
-  const rec = await run(sb.from('recipes').insert({ name: $('rName').value.trim(), meals }).select('id').single());
+  const name = $('rName').value.trim();
+  let recId = editingId;
+  if (recId) await run(sb.from('recipes').update({ name, meals }).eq('id', recId));
+  else recId = (await run(sb.from('recipes').insert({ name, meals }).select('id').single())).id;
   const ings = new Map();
   for (const l of lines) {
     const [n, q, u] = l.split(',').map(s => s.trim());
     const id = await findOrCreateItem(n, u || 'ud');
-    ings.set(id, { recipe_id: rec.id, item_id: id, quantity: parseFloat((q || '1').replace(',', '.')) || 1 });
+    ings.set(id, { recipe_id: recId, item_id: id, quantity: parseFloat((q || '1').replace(',', '.')) || 1 });
   }
+  if (editingId) await run(sb.from('recipe_ingredients').delete().eq('recipe_id', recId));
   if (ings.size) await run(sb.from('recipe_ingredients').insert([...ings.values()]));
-  e.target.reset(); loadRecipes();
+  // si la receta editada está en el menú, actualiza el nombre mostrado
+  if (editingId) await run(sb.from('meal_plan').update({ title: name }).eq('recipe_id', recId));
+  stopEdit(); await loadRecipes(); loadMenu();
 };
+let editingId = null;
+function startEdit(r) {
+  editingId = r.id;
+  $('rName').value = r.name;
+  document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = (r.meals || []).includes(c.value); });
+  $('rIngs').value = r.recipe_ingredients.map(i => `${i.items.name}, ${i.quantity ?? 1}, ${i.items.unit}`).join('\n');
+  $('rTitle').textContent = 'Editando: ' + r.name;
+  $('rSubmit').textContent = 'Guardar cambios';
+  $('rCancel').classList.remove('hidden');
+  $('rName').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function stopEdit() {
+  editingId = null; $('recipeForm').reset();
+  document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = c.value !== 'desayuno'; });
+  $('rTitle').textContent = 'Nueva receta'; $('rSubmit').textContent = 'Guardar receta';
+  $('rCancel').classList.add('hidden');
+}
+$('rCancel').onclick = stopEdit;
 $('tasteForm').onsubmit = async e => {
   e.preventDefault();
   await run(sb.from('tastes').insert({ name: $('tName').value.trim(), level: +$('tLevel').value }));
@@ -452,24 +480,39 @@ $('proposeBtn').onclick = async () => {
   const items = await run(sb.from('items').select('id,catalog_product_id').in('id', missing.map(m => m.item_id)));
   proposals = await Promise.all(missing.map(async m => {
     const linked = items.find(i => i.id === m.item_id)?.catalog_product_id;
-    let prod = null;
-    if (linked) prod = await run(sb.from('catalog_products').select('*').eq('id', linked).maybeSingle());
-    else {
-      const c = await run(sb.from('catalog_products').select('*').ilike('name', `%${esc(m.name)}%`).limit(10));
-      prod = c.sort((a, b) => a.name.length - b.name.length)[0] || null;   // el nombre más corto suele ser el genérico
+    let cands = await candidates(m.name), prod = cands[0] || null;
+    if (linked) {   // producto elegido en una ocasión anterior: va primero
+      const lp = await run(sb.from('catalog_products').select('*').eq('id', linked).maybeSingle());
+      if (lp) { cands = [lp, ...cands.filter(c => c.id !== lp.id)]; prod = lp; }
     }
     const packs = ['ud', 'paquete'].includes(m.unit) ? Math.ceil(m.missing) : 1;
-    return { ...m, prod, packs, est: prod ? prod.price * packs : 0, on: true };
+    return { ...m, cands, prod, packs, est: prod ? prod.price * packs : 0, on: true };
   }));
   renderProposal();
 };
+// Busca en el catálogo por el nombre completo y, si no hay nada, por cada palabra larga
+async function candidates(name) {
+  for (const w of [name, ...name.split(/\s+/).filter(w => w.length >= 4)]) {
+    const c = await run(sb.from('catalog_products').select('*').ilike('name', `%${esc(w)}%`).limit(40));
+    if (c.length) return c.sort((a, b) => a.name.length - b.name.length).slice(0, 15);   // el más corto suele ser el genérico
+  }
+  return [];
+}
 function renderProposal() {
   $('proposal').classList.remove('hidden');
   $('pList').replaceChildren(...proposals.map(p => {
     const chk = el('input', { type: 'checkbox', checked: p.on, onchange: () => { p.on = chk.checked; renderProposal(); } });
-    const sub = p.prod ? `${p.prod.name} (${p.prod.packaging || ''}) · ${eur(p.est)}` : 'No está en el catálogo → mercadillo / otra tienda';
-    return el('li', {}, el('label', {}, chk, ' ', el('strong', { textContent: `${p.packs}× ${p.name}` }),
-      el('div', { className: 'mute', textContent: `faltan ${+p.missing.toFixed(2)} ${p.unit} · ${sub}` })));
+    const recalc = () => { p.est = p.prod ? p.prod.price * p.packs : 0; renderProposal(); };
+    const sel = el('select', { style: 'max-width:100%', onchange: () => { p.prod = p.cands.find(c => c.id === sel.value) || null; recalc(); } },
+      el('option', { value: '', textContent: '— Ninguno (mercadillo / otra tienda) —' }),
+      ...p.cands.map(c => el('option', { value: c.id, selected: p.prod?.id === c.id, textContent: `${c.name} (${c.packaging || ''}) · ${eur(c.price)}` })));
+    const q = el('input', { placeholder: 'buscar otro producto…', onchange: async () => {
+      if (!q.value.trim()) return;
+      p.cands = await candidates(q.value.trim()); p.prod = p.cands[0] || null; recalc(); } });
+    return el('li', { style: 'display:block' },
+      el('label', {}, chk, ' ', el('strong', { textContent: `${p.packs}× ${p.name}` }),
+        el('span', { className: 'mute', textContent: ` · faltan ${+p.missing.toFixed(2)} ${p.unit} · ${eur(p.est)}` })),
+      el('div', { className: 'row', style: 'margin-top:4px' }, sel, q));
   }));
   const tot = listTotalMerc + proposals.filter(p => p.on && p.prod).reduce((s, p) => s + p.est, 0);
   $('pBar').firstElementChild.style.width = Math.min(100, tot / budget.max * 100) + '%';
@@ -484,6 +527,9 @@ $('pAdd').onclick = async () => {
     catalog_product_id: p.prod?.id ?? null, store_id: p.prod ? mercadonaId() : mercadilloId(), est_price: p.est
   }));
   if (rows.length) await run(sb.from('shopping_list').insert(rows));
+  // recordar el producto elegido para la próxima vez
+  await Promise.all(proposals.filter(p => p.on && p.prod).map(p =>
+    run(sb.from('items').update({ catalog_product_id: p.prod.id }).eq('id', p.item_id))));
   $('proposal').classList.add('hidden'); await loadList(); say(`${rows.length} productos añadidos a la lista.`, true);
 };
 
