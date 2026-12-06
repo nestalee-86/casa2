@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Casa 2</title>
+<title>Planificador de Comidas - Recio</title>
 <style>
   :root { --bg:#faf8f4; --card:#fff; --ink:#26302b; --mute:#6b766f; --acc:#2f7d5b; --warn:#c0562b; --line:#e4e0d6; }
   * { box-sizing:border-box; }
@@ -43,7 +43,7 @@
 
 <!-- ============ LOGIN ============ -->
 <section id="login" class="card hidden">
-  <h2>Casa 2 · Entrar</h2>
+  <h2>Planificador de Comidas - Recio</h2>
   <form id="loginForm" style="display:grid;gap:8px">
     <input type="email" id="email" placeholder="Email" required>
     <input type="password" id="pass" placeholder="Contraseña" required>
@@ -53,7 +53,7 @@
 
 <!-- ============ APP ============ -->
 <div id="app" class="hidden">
-  <header><h1>🏠 Casa 2</h1><button class="btn ghost" id="logout" style="color:#fff;border-color:#fff8">Salir</button></header>
+  <header><h1>🧺 Planificador de Comidas - Recio</h1><button class="btn ghost" id="logout" style="color:#fff;border-color:#fff8">Salir</button></header>
   <nav id="tabs">
     <button data-t="inv" class="on">Inventario</button>
     <button data-t="list">Compra</button>
@@ -161,6 +161,26 @@
     <!-- RECETAS -->
     <div id="t-recipes" class="hidden">
       <div class="card">
+        <h2>💡 Sugerir recetas</h2>
+        <form id="sugForm" style="display:grid;gap:8px">
+          <input id="sugText" placeholder="Ej. pollo y calabacín · cena ligera y rápida · algo con lentejas" required>
+          <div class="row">
+            <select id="sugMeal">
+              <option value="">Cualquier comida</option><option value="desayuno">Desayuno</option>
+              <option value="comida">Comida</option><option value="cena">Cena</option>
+            </select>
+            <label><input type="checkbox" id="sugInv" checked> Aprovechar lo que tengo</label>
+            <label><input type="checkbox" id="sugTaste" checked> Respetar nuestros gustos</label>
+          </div>
+          <div class="row">
+            <button class="btn" id="sugGo">Sugerir 3 recetas</button>
+            <button type="button" class="btn ghost hidden" id="sugMore">Dame otras 3</button>
+          </div>
+        </form>
+        <div id="sugOut" style="margin-top:10px"></div>
+        <div class="mute">Las recetas las inventa una IA: revisa cantidades antes de cocinar. El coste usa los precios del catálogo de Mercadona.</div>
+      </div>
+      <div class="card">
         <h2 id="rTitle">Nueva receta</h2>
         <div class="row" style="margin-bottom:8px">
           <button type="button" class="btn" id="photoBtn">📷 Leer receta desde foto</button>
@@ -182,6 +202,7 @@
           <div id="ingRows" style="display:grid;gap:6px"></div>
           <datalist id="itemNames"></datalist>
           <div><button type="button" class="btn ghost" id="addIng">+ Añadir ingrediente</button></div>
+          <textarea id="rSteps" rows="4" placeholder="Preparación (opcional): un paso por línea"></textarea>
           <div class="row">
             <button class="btn" id="rSubmit">Guardar receta</button>
             <button type="button" class="btn ghost hidden" id="rCancel">Cancelar edición</button>
@@ -296,12 +317,12 @@ const mercadilloId = () => stores.find(s => s.name === 'Mercadillo')?.id;
 
 // ---------- INVENTARIO ----------
 async function loadInv() {
-  const rows = await run(sb.from('inventory').select('id,quantity,location,expires_on,items(name,unit)').order('expires_on', { nullsFirst: false }));
+  const rows = await run(sb.from('inventory').select('id,quantity,location,expires_on,items(name,unit,unit_weight)').order('expires_on', { nullsFirst: false }));
   const today = new Date(); today.setHours(0, 0, 0, 0);
   $('invList').replaceChildren(...rows.map(r => {
     const days = r.expires_on ? Math.round((new Date(r.expires_on) - today) / 864e5) : null;
     const left = el('div', {}, el('strong', { textContent: r.items.name }),
-      el('div', { className: 'mute', textContent: `${r.quantity} ${r.items.unit} · ${r.location}` }));
+      el('div', { className: 'mute', textContent: `${r.quantity} ${r.items.unit}${equiv(r)} · ${r.location}` }));
     if (days !== null) left.append(el('div', { className: days <= 3 ? 'soon' : 'mute',
       textContent: days < 0 ? `Caducado hace ${-days} d` : `Caduca en ${days} d (${r.expires_on})` }));
     const minus = el('button', { className: 'btn ghost', textContent: '−1', onclick: () => change(r, -1) });
@@ -367,7 +388,7 @@ function weekDays() {
 }
 const iso = d => d.toLocaleDateString('sv');   // YYYY-MM-DD en hora local
 const MEALS = ['desayuno', 'comida', 'cena'];
-let recipes = [], tastes = [], itemsCache = new Map(), packCache = new Map();   // packCache: nombre -> unidades por envase   // itemsCache: nombre en minúsculas -> unidad
+let recipes = [], tastes = [], itemsCache = new Map(), packCache = new Map(), weightCache = new Map(), catCache = new Map();   // packCache: unidades por envase · weightCache: kg por unidad   // itemsCache: nombre en minúsculas -> unidad
 const UNITS = [['ud', 'unidades'], ['g', 'gramos (g)'], ['kg', 'kilos (kg)'], ['ml', 'mililitros (ml)'], ['l', 'litros (l)'], ['paquete', 'paquetes']];
 function addIngRow(n = '', q = '', u = 'ud') {
   const name = el('input', { placeholder: 'Ingrediente (ej. ajo)', value: n });
@@ -395,6 +416,39 @@ function convertUnit(q, from, to) {
   if (from === to) return q;
   const a = FAM[from], b = FAM[to];
   return a && b && a[0] === b[0] ? +(q * a[1] / b[1]).toFixed(3) : null;
+}
+// Como convertUnit, pero también entre unidades y masa si se conoce el peso de 1 unidad (w, en kg)
+function toUnit(q, from, to, w) {
+  const c = convertUnit(q, from, to);
+  if (c !== null) return c;
+  if (!w) return null;
+  if (from === 'ud' && FAM[to]?.[0] === 'm') return convertUnit(+(q * w).toFixed(4), 'kg', to);
+  if (to === 'ud' && FAM[from]?.[0] === 'm') { const kg = convertUnit(q, from, 'kg'); return kg === null ? null : +(kg / w).toFixed(3); }
+  return null;
+}
+// Pesos medios (kg por unidad) de alimentos comunes: se usan antes de preguntar a la IA
+const PESOS = { 'huevo': 0.065, 'cebolleta': 0.05, 'cebolla': 0.17, 'tomate': 0.15, 'patata': 0.2, 'zanahoria': 0.1,
+  'pimiento verde': 0.15, 'pimiento rojo': 0.2, 'pimiento': 0.17, 'puerro': 0.2, 'calabacin': 0.25, 'berenjena': 0.3,
+  'pepino': 0.25, 'limon': 0.12, 'naranja': 0.2, 'mandarina': 0.08, 'manzana': 0.18, 'pera': 0.18, 'platano': 0.15,
+  'aguacate': 0.2, 'lechuga': 0.4, 'coliflor': 0.8, 'brocoli': 0.4, 'yogur': 0.125, 'kiwi': 0.1, 'melocoton': 0.18,
+  'champinon': 0.02, 'salchicha': 0.06, 'barra de pan': 0.25 };
+function tableWeight(name) {
+  const n = norm(name);
+  const k = Object.keys(PESOS).sort((a, b) => b.length - a.length).find(k => n.startsWith(k) || n.includes(' ' + k));
+  return k ? PESOS[k] : null;
+}
+const weightOf = name => weightCache.get(String(name).trim().toLowerCase()) ?? tableWeight(name);
+async function estimateWeight(name) {                       // una sola consulta por ingrediente; luego se guarda
+  const { data, error } = await sb.functions.invoke('leer-imagen', { body: { kind: 'peso', text: name } });
+  if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+  const w = Number(data?.result?.kg_por_unidad);
+  if (!(w > 0 && w < 20)) throw new Error('la IA no da un peso por unidad para este producto');
+  return +w.toFixed(3);
+}
+function equiv(r) {                                          // "3 kg ≈ 20 ud" en el inventario
+  const w = r.items.unit_weight ? Number(r.items.unit_weight) : tableWeight(r.items.name);
+  if (!w) return '';
+  return r.items.unit === 'ud' ? ` (≈ ${+(r.quantity * w).toFixed(2)} kg)` : r.items.unit === 'kg' ? ` (≈ ${Math.round(r.quantity / w)} ud)` : '';
 }
 const weekRange = () => { const d = weekDays(); return [iso(d[0]), iso(d[6])]; };
 const getPlan = () => { const [a, b] = weekRange(); return run(sb.from('meal_plan').select('*').gte('day', a).lte('day', b)); };
@@ -429,9 +483,11 @@ $('clearWeek').onclick = async () => {
 
 // ---------- RECETAS ----------
 async function loadRecipes() {
-  recipes = await run(sb.from('recipes').select('id,name,meals,rating,tags,servings,recipe_ingredients(item_id,quantity,items(name,unit))').order('name'));
+  recipes = await run(sb.from('recipes').select('id,name,meals,rating,tags,servings,instructions,recipe_ingredients(item_id,quantity,items(name,unit))').order('name'));
   tastes = await run(sb.from('tastes').select('*').order('level', { ascending: false }));
-  const its = await run(sb.from('items').select('name,unit,pack_size').order('name'));
+  const its = await run(sb.from('items').select('name,unit,pack_size,unit_weight,catalog_product_id').order('name'));
+  catCache = new Map(its.filter(i => i.catalog_product_id).map(i => [i.name.toLowerCase(), i.catalog_product_id]));
+  weightCache = new Map(its.filter(i => i.unit_weight).map(i => [i.name.toLowerCase(), Number(i.unit_weight)]));
   itemsCache = new Map(its.map(i => [i.name.toLowerCase(), i.unit]));
   packCache = new Map(its.filter(i => i.pack_size).map(i => [i.name.toLowerCase(), Number(i.pack_size)]));
   $('itemNames').replaceChildren(...its.map(i => el('option', { value: i.name })));
@@ -446,8 +502,11 @@ async function loadRecipes() {
       if (!confirm('¿Borrar "' + r.name + '"?')) return;
       await run(sb.from('recipes').delete().eq('id', r.id)); loadRecipes(); } });
     return el('li', {}, el('div', {}, el('strong', { textContent: r.name }),
-      el('div', { className: 'mute', textContent: `${r.servings || 2} personas · ` + (r.meals || []).join(' · ') }),
-      el('div', { className: 'mute', textContent: ings })), el('div', { className: 'row' }, rate, edit, del));
+      el('div', { className: 'mute', textContent: `${r.servings || 2} personas · ` + (r.meals || []).join(' · ') + (r.tags?.length ? ' · ' + r.tags.join(', ') : '') }),
+      el('div', { className: 'mute', textContent: ings }),
+      r.instructions ? el('details', {}, el('summary', { className: 'mute', textContent: 'Preparación' }),
+        el('div', { className: 'mute', style: 'white-space:pre-wrap', textContent: r.instructions })) : ''),
+      el('div', { className: 'row' }, rate, edit, del));
   }));
   $('tasteList').replaceChildren(...tastes.map(t => el('li', {},
     el('span', { textContent: ({ 2: '😍 ', 1: '🙂 ', '-1': '😕 ', '-2': '🚫 ' })[t.level] + t.name }),
@@ -463,13 +522,18 @@ $('recipeForm').onsubmit = async e => {
   const meals = [...document.querySelectorAll('input[name=rMeal]:checked')].map(c => c.value);
   if (!meals.length) return say('Elige al menos un momento del día.');
   const lines = getIngredients();
+  for (const x of lines) {                                   // 300 g de cebolla -> 2 ud si el producto está en unidades
+    const known = itemsCache.get(x.n.toLowerCase());
+    if (known && known !== x.u) { const c = toUnit(x.q, x.u, known, weightOf(x.n)); if (c !== null) { x.q = +c.toFixed(3); x.u = known; } }
+  }
   const bad = lines.find(x => itemsCache.has(x.n.toLowerCase()) && itemsCache.get(x.n.toLowerCase()) !== x.u);
   if (bad) return say(`"${bad.n}" ya existe en tu inventario medido en ${itemsCache.get(bad.n.toLowerCase())}. Elige esa unidad para que las cantidades cuadren.`);
   const name = $('rName').value.trim();
   let recId = editingId;
   const servings = Math.max(1, parseInt($('rServ').value) || 2);
-  if (recId) await run(sb.from('recipes').update({ name, meals, servings }).eq('id', recId));
-  else recId = (await run(sb.from('recipes').insert({ name, meals, servings }).select('id').single())).id;
+  const extra = { instructions: $('rSteps').value.trim() || null, tags: formTags };
+  if (recId) await run(sb.from('recipes').update({ name, meals, servings, ...extra }).eq('id', recId));
+  else recId = (await run(sb.from('recipes').insert({ name, meals, servings, ...extra }).select('id').single())).id;
   const ings = new Map();
   for (const { n, q, u } of lines) {
     const id = await findOrCreateItem(n, u);
@@ -484,9 +548,9 @@ $('recipeForm').onsubmit = async e => {
   }
   stopEdit(); await loadRecipes(); loadMenu();
 };
-let editingId = null;
+let editingId = null, formTags = [];
 function startEdit(r) {
-  editingId = r.id;
+  editingId = r.id; formTags = r.tags || []; $('rSteps').value = r.instructions || '';
   $('rName').value = r.name; $('rServ').value = r.servings || 2; $('rDoubts').textContent = '';
   document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = (r.meals || []).includes(c.value); });
   setIngredients(r.recipe_ingredients.map(i => ({ n: i.items.name, q: i.quantity ?? 1, u: i.items.unit })));
@@ -496,7 +560,7 @@ function startEdit(r) {
   $('rName').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 function stopEdit() {
-  editingId = null; $('recipeForm').reset(); setIngredients([]); $('rDoubts').textContent = '';
+  editingId = null; formTags = []; $('recipeForm').reset(); setIngredients([]); $('rDoubts').textContent = '';
   document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = c.value !== 'desayuno'; });
   $('rTitle').textContent = 'Nueva receta'; $('rSubmit').textContent = 'Guardar receta';
   $('rCancel').classList.add('hidden');
@@ -583,7 +647,7 @@ $('proposeBtn').onclick = async () => {
   const missing = [...need.values()].map(n => ({ ...n, missing: n.qty - (have.get(n.item_id) || 0) }))
     .filter(n => n.missing > 0 && !inList.has(n.item_id));
   if (!missing.length) return say('¡Ya tenéis todo lo del menú o está en la lista!', true);
-  const items = await run(sb.from('items').select('id,catalog_product_id,pack_size').in('id', missing.map(m => m.item_id)));
+  const items = await run(sb.from('items').select('id,catalog_product_id,pack_size,unit_weight').in('id', missing.map(m => m.item_id)));
   proposals = await Promise.all(missing.map(async m => {
     const it = items.find(i => i.id === m.item_id), linked = it?.catalog_product_id;
     let cands = await candidates(m.name), prod = cands[0] || null;
@@ -591,11 +655,18 @@ $('proposeBtn').onclick = async () => {
       const lp = await run(sb.from('catalog_products').select('*').eq('id', linked).maybeSingle());
       if (lp) { cands = [lp, ...cands.filter(c => c.id !== lp.id)]; prod = lp; }
     }
-    const p = { ...m, cands, prod, savedSize: it?.pack_size, savedProd: linked, on: true };
+    const p = { ...m, cands, prod, savedSize: it?.pack_size, savedProd: linked, on: true,
+      weight: it?.unit_weight ? Number(it.unit_weight) : tableWeight(m.name) };
     repack(p); return p;
+  }));
+  // Si hace falta el peso por unidad y no se conoce, se pregunta a la IA (una vez por producto; se guarda al añadir)
+  await Promise.all(proposals.filter(needsWeight).filter(p => !p.weight).map(async p => {
+    try { p.weight = await estimateWeight(p.name); repack(p); } catch { /* queda el botón manual */ }
   }));
   renderProposal();
 };
+// Producto que se cuenta en unidades pero el catálogo vende por kilos (malla de cebollas, etc.)
+const needsWeight = p => p.unit === 'ud' && p.prod && (p.prod.unit_format || '').toLowerCase() === 'kg';
 // Unidades por envase según el nombre/envase del catálogo ("Pack-24", "24 uds", "P6", "docena"...)
 function guessPackSize(prod) {
   if (!prod) return null;
@@ -606,8 +677,10 @@ function guessPackSize(prod) {
 }
 // Cuántas unidades (o kg / l) trae un envase del producto elegido
 function packInfo(p, prod) {
-  if (p.savedSize && p.savedProd === prod.id) return Number(p.savedSize);          // lo que ya corregisteis una vez
   const f = (prod.unit_format || '').toLowerCase();
+  if (p.unit === 'ud' && f === 'kg' && p.weight && Number(prod.unit_price) > 0)    // malla de 3 kg / 0,17 kg por cebolla = 18 ud
+    return Math.max(1, Math.round(Number(prod.price) / Number(prod.unit_price) / p.weight));
+  if (p.savedSize && p.savedProd === prod.id) return Number(p.savedSize);          // lo que ya corregisteis una vez
   if ((f === 'kg' || f === 'l') && Number(prod.unit_price) > 0 && FAM[p.unit]) {
     const c = convertUnit(+(prod.price / prod.unit_price).toFixed(3), f, p.unit);
     if (c !== null && c > 0) return c;
@@ -633,6 +706,13 @@ function renderProposal() {
   $('pList').replaceChildren(...proposals.map(p => {
     const chk = el('input', { type: 'checkbox', checked: p.on, onchange: () => { p.on = chk.checked; renderProposal(); } });
     const recalc = () => { repack(p); renderProposal(); };
+    const wIn = el('input', { type: 'number', step: 'any', min: '0.001', value: p.weight ?? '', placeholder: 'kg', style: 'width:80px',
+      onchange: () => { p.weight = parseFloat(wIn.value) || null; p.savedSize = null; recalc(); } });
+    const ai = el('button', { type: 'button', className: 'btn ghost', textContent: '✨ Estimar con IA', onclick: async () => {
+      try { say('Estimando el peso…', true); p.weight = await estimateWeight(p.name); p.savedSize = null; recalc(); say('', true); }
+      catch (err) { say('No se pudo estimar: ' + (err.message || err)); } } });
+    const wRow = el('div', { className: 'row mute', style: 'margin-top:4px' }, `1 ud de ${p.name} pesa ≈`, wIn, 'kg', ai,
+      p.weight ? '' : '⚠ sin este dato no se sabe cuántas unidades trae el envase');
     const size = el('input', { type: 'number', step: 'any', min: '0.001', value: p.size, style: 'width:80px', title: 'Unidades que trae cada envase',
       onchange: () => { p.size = parseFloat(size.value) || 1; p.packs = Math.max(1, Math.ceil(p.missing / p.size - 1e-9));
         p.est = p.prod ? +(Number(p.prod.price) * p.packs).toFixed(2) : 0; renderProposal(); } });
@@ -646,7 +726,8 @@ function renderProposal() {
       el('label', {}, chk, ' ', el('strong', { textContent: `${p.packs}× ${p.name}` }),
         el('span', { className: 'mute', textContent: ` · faltan ${+p.missing.toFixed(2)} ${p.unit} · ${eur(p.est)}` })),
       el('div', { className: 'row', style: 'margin-top:4px' }, sel, q),
-      p.prod ? el('div', { className: 'row mute', style: 'margin-top:4px' }, 'Cada envase trae', size, p.unit + ' → comprar ' + p.packs + (p.packs === 1 ? ' envase' : ' envases')) : '');
+      p.prod ? el('div', { className: 'row mute', style: 'margin-top:4px' }, 'Cada envase trae', size, p.unit + ' → comprar ' + p.packs + (p.packs === 1 ? ' envase' : ' envases')) : '',
+      needsWeight(p) ? wRow : '');
   }));
   const tot = listTotalMerc + proposals.filter(p => p.on && p.prod).reduce((s, p) => s + p.est, 0);
   $('pBar').firstElementChild.style.width = Math.min(100, tot / budget.max * 100) + '%';
@@ -663,7 +744,7 @@ $('pAdd').onclick = async () => {
   if (rows.length) await run(sb.from('shopping_list').insert(rows));
   // recordar el producto elegido para la próxima vez
   await Promise.all(proposals.filter(p => p.on && p.prod).map(p =>
-    run(sb.from('items').update({ catalog_product_id: p.prod.id, pack_size: p.size }).eq('id', p.item_id))));
+    run(sb.from('items').update({ catalog_product_id: p.prod.id, pack_size: p.size, ...(p.weight ? { unit_weight: p.weight } : {}) }).eq('id', p.item_id))));
   $('proposal').classList.add('hidden'); await loadList(); say(`${rows.length} productos añadidos a la lista.`, true);
 };
 
@@ -696,11 +777,12 @@ function fillRecipeForm(r) {
   setIngredients((r.ingredientes || []).map(i => {
     let q = i.cantidad ?? 1, u = UNITS.some(([v]) => v === i.unidad) ? i.unidad : 'ud';
     const known = itemsCache.get((i.nombre || '').toLowerCase());
-    if (known && known !== u) { const c = convertUnit(q, u, known); if (c !== null) { q = c; u = known; } }   // 400 g -> 0,4 kg si el producto está en kg
+    if (known && known !== u) { const c = toUnit(q, u, known, weightOf(i.nombre || '')); if (c !== null) { q = c; u = known; } }   // 400 g -> 0,4 kg si el producto está en kg
     return { n: i.nombre, q, u };
   }));
   $('rDoubts').textContent = (r.dudas || []).length ? '⚠ Revisa: ' + r.dudas.join(' · ') : '';
-  say('Receta leída. Revisa nombre, cantidades y unidades y pulsa "Guardar receta".', true);
+  $('rSteps').value = (r.pasos || []).join('\n'); formTags = r.etiquetas || [];
+  say('Receta cargada. Revisa nombre, cantidades y unidades y pulsa "Guardar receta".', true);
   $('rName').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
@@ -888,9 +970,12 @@ function guessItem(items, desc) {
   return best;
 }
 // Cantidad y unidad que se añaden al inventario
-function ticketQty(L, prod, known, pack) {
+function ticketQty(L, prod, known, pack, weight) {
+  if (L.kg && known === 'ud' && weight) return { q: Math.round(L.kg / weight), u: 'ud' };   // 0,43 kg de tomate -> ~3 ud
   if (L.kg) { const t = known && FAM[known] ? known : 'kg', c = convertUnit(L.kg, 'kg', t); return c === null ? { q: L.kg, u: 'kg' } : { q: c, u: t }; }
   const f = (prod?.unit_format || '').toLowerCase();
+  if (prod && f === 'kg' && known === 'ud' && weight && Number(prod.unit_price) > 0)          // 1 malla de 3 kg -> ~18 cebollas
+    return { q: Math.round(L.n * Number(prod.price) / Number(prod.unit_price) / weight), u: 'ud' };
   if (prod && Number(prod.unit_price) > 0 && (f === 'kg' || f === 'l')) {
     const per = +(Number(prod.price) / Number(prod.unit_price)).toFixed(3);        // kg o l por envase
     const target = known && FAM[known] ? known : f;
@@ -913,7 +998,7 @@ function buildTicketRow(L, key, cands, itemName) {
   const info = el('div', { className: 'mute' });
   const prodOf = () => cands.find(c => c.id === sel.value) || null;
   const recalc = () => {
-    const k = name.value.trim().toLowerCase(), prod = prodOf(), d = ticketQty(L, prod, itemsCache.get(k), packCache.get(k));
+    const k = name.value.trim().toLowerCase(), prod = prodOf(), d = ticketQty(L, prod, itemsCache.get(k), packCache.get(k), weightOf(k));
     qty.value = d.q; unit.value = d.u;
     let txt = `Ticket: ${eur(L.total)}` + (L.kg ? ` (${L.kg} kg a ${eur(L.unit)}/kg)` : L.n > 1 ? ` (${L.n} × ${eur(L.unit)})` : '');
     if (prod) {
@@ -1002,6 +1087,103 @@ async function loadPurchases() {
       el('div', { className: 'mute', textContent: `${r.purchase_lines[0]?.count ?? 0} líneas` })),
     el('strong', { textContent: eur(r.total) }))) : [el('li', { className: 'mute', textContent: 'Aún no hay compras guardadas.' })]));
 }
+
+// ---------- Sugerir recetas con IA (Edge Function "leer-imagen", tipo "sugerir") ----------
+let sugSeen = [];                       // recetas ya sugeridas en esta búsqueda, para no repetirlas
+const prodCache = new Map();
+const sugCand = new Map();              // nombre -> candidatos del catálogo (evita repetir consultas)
+
+// Precio de un ingrediente: proporcional (lo que se gasta) y por envases enteros (lo que se paga al comprar)
+async function priceIngredient(name, q, u, missing) {
+  const k = name.toLowerCase(), cid = catCache.get(k);
+  let prod = null;
+  if (cid) {
+    if (!prodCache.has(cid)) prodCache.set(cid, await run(sb.from('catalog_products').select('*').eq('id', cid).maybeSingle()));
+    prod = prodCache.get(cid);
+  }
+  if (!prod) {
+    if (!sugCand.has(k)) sugCand.set(k, await candidates(name));
+    prod = sugCand.get(k)[0] || null;
+  }
+  if (!prod) return null;
+  const p = { name, unit: u, missing: Math.max(missing, 0.001), prod, weight: weightOf(name), savedSize: packCache.get(k), savedProd: cid };
+  if (needsWeight(p) && !p.weight) return null;           // malla en kg y receta en unidades, sin peso conocido
+  repack(p);
+  return { prop: Number(prod.price) * q / p.size, pack: missing > 0 ? p.est : 0 };
+}
+async function sugCard(r, stockMap) {
+  const ings = (r.ingredientes || []).filter(i => i.nombre).map(i => {
+    let q = Number(i.cantidad) || 1, u = UNITS.some(([v]) => v === i.unidad) ? i.unidad : 'ud';
+    const k = i.nombre.toLowerCase(), known = itemsCache.get(k);
+    if (known && known !== u) { const c = toUnit(q, u, known, weightOf(i.nombre)); if (c !== null) { q = c; u = known; } }
+    const have = known && known !== u ? 0 : (stockMap.get(k) || 0);
+    return { n: i.nombre, q, u, have, missing: Math.max(0, q - have) };
+  });
+  const priced = await Promise.all(ings.map(i => priceIngredient(i.n, i.q, i.u, i.missing).catch(() => null)));
+  let prop = 0, pack = 0; const noPrice = [];
+  ings.forEach((i, idx) => { const pr = priced[idx]; if (!pr) { noPrice.push(i.n); return; } prop += pr.prop; pack += pr.pack; });
+  const addBtn = el('button', { className: 'btn', textContent: 'Añadir a mis recetas' });
+  addBtn.onclick = async () => { addBtn.disabled = true; if (await addSuggested(r, ings)) addBtn.textContent = '✓ Añadida'; else addBtn.disabled = false; };
+  const editBtn = el('button', { className: 'btn ghost', textContent: 'Editar antes',
+    onclick: () => fillRecipeForm({ ...r, ingredientes: ings.map(i => ({ nombre: i.n, cantidad: i.q, unidad: i.u })) }) });
+  const li = (t, extra = '') => el('li', { style: 'display:block;border:0;padding:2px 0;font-size:.9rem' + extra, textContent: t });
+  return el('div', { style: 'border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px' },
+    el('div', {}, el('strong', { textContent: r.nombre }),
+      el('span', { className: 'mute', textContent: ` · ${r.minutos ? r.minutos + ' min · ' : ''}${(r.momentos || []).join('/')}` })),
+    el('div', { className: 'mute', textContent: (r.etiquetas || []).join(', ') }),
+    el('ul', { style: 'margin:6px 0' }, ...ings.map(i => li(`${i.missing === 0 ? '✓' : '＋'} ${+i.q.toFixed(2)} ${i.u} ${i.n}` +
+      (i.missing === 0 ? ' (lo tienes)' : i.have > 0 ? ` (tienes ${+i.have.toFixed(2)})` : '')))),
+    el('details', {}, el('summary', { className: 'mute', textContent: 'Preparación' }),
+      el('ol', { style: 'margin:4px 0 4px 18px;padding:0' }, ...(r.pasos || []).map(t => li(t, ';display:list-item')))),
+    el('div', { className: 'mute', style: 'margin:6px 0', textContent: `Ingredientes ≈ ${eur(prop)} · comprando los envases que faltan ≈ ${eur(pack)}` +
+      (noPrice.length ? ` · sin precio: ${noPrice.join(', ')}` : '') }),
+    (r.dudas || []).length ? el('div', { className: 'soon', style: 'font-size:.85rem', textContent: '⚠ ' + r.dudas.join(' · ') }) : '',
+    el('div', { className: 'row' }, addBtn, editBtn));
+}
+async function addSuggested(r, ings) {
+  const bad = ings.find(i => itemsCache.has(i.n.toLowerCase()) && itemsCache.get(i.n.toLowerCase()) !== i.u);
+  if (bad) { say(`"${bad.n}" ya existe medido en ${itemsCache.get(bad.n.toLowerCase())}. Usa «Editar antes» para ajustarlo.`); return false; }
+  const meals = (r.momentos || []).filter(m => MEALS.includes(m));
+  const rec = await run(sb.from('recipes').insert({ name: r.nombre, meals: meals.length ? meals : ['comida', 'cena'],
+    servings: r.personas || 2, instructions: (r.pasos || []).join('\n') || null, tags: r.etiquetas || [] }).select('id').single());
+  const rows = new Map();
+  for (const i of ings) { const id = await findOrCreateItem(i.n, i.u); rows.set(id, { recipe_id: rec.id, item_id: id, quantity: i.q }); }
+  if (rows.size) await run(sb.from('recipe_ingredients').insert([...rows.values()]));
+  await loadRecipes(); say(`Receta "${r.nombre}" añadida a tus recetas.`, true);
+  return true;
+}
+async function sugerir(more) {
+  const text = $('sugText').value.trim(); if (!text) return;
+  if (!more) { sugSeen = []; $('sugOut').replaceChildren(); }
+  $('sugGo').disabled = $('sugMore').disabled = true;
+  say('Pensando recetas… (puede tardar unos segundos)', true);
+  try {
+    const st = await run(sb.from('stock').select('name,quantity,next_expiry'));
+    const have = st.filter(s => Number(s.quantity) > 0);
+    const useInv = $('sugInv').checked, useTaste = $('sugTaste').checked;
+    const ctx = {
+      momento: $('sugMeal').value || null,
+      productos: [...itemsCache].slice(0, 150).map(([n, u]) => `${n} (${u})`),
+      tengo: useInv ? have.map(s => s.name).slice(0, 80) : [],
+      caducan: useInv ? have.filter(s => s.next_expiry && (new Date(s.next_expiry) - Date.now()) / 864e5 <= 7).map(s => s.name) : [],
+      encantan: useTaste ? tastes.filter(t => t.level > 0).map(t => t.name) : [],
+      poco: useTaste ? tastes.filter(t => t.level === -1).map(t => t.name) : [],
+      nunca: useTaste ? tastes.filter(t => t.level <= -2).map(t => t.name) : [],
+      excluir: [...recipes.map(r => r.name), ...sugSeen].slice(0, 100),
+    };
+    const { data, error } = await sb.functions.invoke('leer-imagen', { body: { kind: 'sugerir', text, context: ctx } });
+    if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+    const recs = data.result?.recetas || [];
+    if (!recs.length) throw new Error('la IA no devolvió recetas; prueba con otras palabras');
+    const stockMap = new Map(have.map(s => [s.name.toLowerCase(), Number(s.quantity)]));
+    say('Calculando costes con el catálogo…', true);
+    for (const r of recs) { if (!r.nombre) continue; sugSeen.push(r.nombre); $('sugOut').append(await sugCard(r, stockMap)); }
+    $('sugMore').classList.remove('hidden'); say('');
+  } catch (err) { say('No se pudieron sugerir recetas: ' + (err.message || err)); }
+  finally { $('sugGo').disabled = $('sugMore').disabled = false; }
+}
+$('sugForm').onsubmit = e => { e.preventDefault(); sugerir(false); };
+$('sugMore').onclick = () => sugerir(true);
 
 setIngredients([]);
 boot();
