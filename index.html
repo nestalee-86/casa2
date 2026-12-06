@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Casa 2</title>
+<style>
+  :root { --bg:#faf8f4; --card:#fff; --ink:#26302b; --mute:#6b766f; --acc:#2f7d5b; --warn:#c0562b; --line:#e4e0d6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.4 system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; justify-content:space-between; align-items:center; padding:12px 16px; background:var(--acc); color:#fff; }
+  header h1 { margin:0; font-size:1.1rem; }
+  nav { display:flex; gap:4px; padding:8px 12px; overflow-x:auto; background:var(--card); border-bottom:1px solid var(--line); }
+  nav button { border:0; background:none; padding:8px 14px; border-radius:20px; cursor:pointer; font:inherit; color:var(--mute); white-space:nowrap; }
+  nav button.on { background:var(--acc); color:#fff; }
+  main { max-width:760px; margin:0 auto; padding:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:14px; }
+  h2 { margin:0 0 10px; font-size:1.05rem; }
+  form.row, .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  input, select, button.btn { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  input[type=text], input:not([type]) { flex:1 1 140px; min-width:0; }
+  input[type=number] { width:80px; }
+  button.btn { background:var(--acc); color:#fff; border:0; cursor:pointer; }
+  button.ghost { background:none; color:var(--mute); border:1px solid var(--line); }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--line); }
+  li:last-child { border-bottom:0; }
+  .mute { color:var(--mute); font-size:.85rem; }
+  .soon { color:var(--warn); font-weight:600; }
+  .bar { height:12px; background:#eee; border-radius:6px; overflow:hidden; margin:8px 0; position:relative; }
+  .bar > i { display:block; height:100%; background:var(--acc); }
+  .bar.low > i { background:#d9a441; } .bar.over > i { background:var(--warn); }
+  .hidden { display:none; }
+  .grid { display:grid; grid-template-columns:70px 1fr 1fr; gap:6px; align-items:center; }
+  #login { max-width:340px; margin:80px auto; }
+  #msg { padding:8px 16px; color:var(--warn); }
+</style>
+</head>
+<body>
+
+<!-- ============ LOGIN ============ -->
+<section id="login" class="card hidden">
+  <h2>Casa 2 · Entrar</h2>
+  <form id="loginForm" style="display:grid;gap:8px">
+    <input type="email" id="email" placeholder="Email" required>
+    <input type="password" id="pass" placeholder="Contraseña" required>
+    <button class="btn">Entrar</button>
+  </form>
+</section>
+
+<!-- ============ APP ============ -->
+<div id="app" class="hidden">
+  <header><h1>🏠 Casa 2</h1><button class="btn ghost" id="logout" style="color:#fff;border-color:#fff8">Salir</button></header>
+  <nav id="tabs">
+    <button data-t="inv" class="on">Inventario</button>
+    <button data-t="list">Compra</button>
+    <button data-t="menu">Menú semanal</button>
+    <button data-t="tickets">Tickets / fotos</button>
+  </nav>
+  <div id="msg"></div>
+  <main>
+
+    <!-- INVENTARIO -->
+    <div id="t-inv">
+      <div class="card">
+        <h2>Añadir a la despensa</h2>
+        <form id="invForm" class="row">
+          <input id="iName" placeholder="Producto (ej. Arroz)" required>
+          <input id="iQty" type="number" step="any" min="0" value="1" required>
+          <select id="iUnit"><option>ud</option><option>kg</option><option>g</option><option>l</option><option>ml</option><option>paquete</option></select>
+          <select id="iLoc"><option>despensa</option><option>nevera</option><option>congelador</option><option>otro</option></select>
+          <input id="iExp" type="date" title="Caducidad">
+          <button class="btn">Añadir</button>
+        </form>
+      </div>
+      <div class="card"><h2>Lo que hay en casa</h2><ul id="invList"></ul></div>
+    </div>
+
+    <!-- LISTA DE LA COMPRA -->
+    <div id="t-list" class="hidden">
+      <div class="card">
+        <h2>Presupuesto Mercadona</h2>
+        <div class="bar" id="budgetBar"><i></i></div>
+        <div id="budgetTxt" class="mute"></div>
+      </div>
+      <div class="card">
+        <h2>Buscar en Mercadona</h2>
+        <form id="searchForm" class="row"><input id="q" placeholder="Ej. leche, tomate frito..."><button class="btn">Buscar</button></form>
+        <ul id="searchRes"></ul>
+      </div>
+      <div class="card">
+        <h2>Añadir a mano (mercadillo, otros)</h2>
+        <form id="manualForm" class="row">
+          <input id="mName" placeholder="Producto" required>
+          <input id="mPrice" type="number" step="0.01" min="0" placeholder="€">
+          <select id="mStore"></select>
+          <button class="btn">Añadir</button>
+        </form>
+      </div>
+      <div class="card"><h2>Lista</h2><ul id="shopList"></ul></div>
+    </div>
+
+    <!-- MENÚ -->
+    <div id="t-menu" class="hidden">
+      <div class="card">
+        <h2>Esta semana</h2>
+        <div class="grid" id="menuGrid"></div>
+      </div>
+    </div>
+
+    <!-- TICKETS / FOTOS (se construye en el siguiente paso) -->
+    <div id="t-tickets" class="hidden">
+      <div class="card">
+        <h2>Ticket PDF y fotos</h2>
+        <p class="mute">Siguiente paso: aquí subirás el PDF del ticket de Mercadona (se lee en tu navegador, sin guardarlo) y fotos de caducidades.</p>
+        <input type="file" id="file" accept="application/pdf,image/*" disabled>
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+// ====== PEGA AQUÍ TUS DATOS (Supabase > Project Settings > API) ======
+const SUPABASE_URL = 'https://TU-PROYECTO.supabase.co';
+const SUPABASE_KEY = 'TU_CLAVE_ANON_PUBLICA';   // la "anon/publishable", NUNCA la service_role
+// =====================================================================
+
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = id => document.getElementById(id);
+let stores = [], budget = { min: 20, max: 25 };
+
+const say = t => { $('msg').textContent = t || ''; };
+const eur = n => Number(n || 0).toFixed(2).replace('.', ',') + ' €';
+// Crear elementos con textContent (evita inyectar HTML)
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  kids.forEach(k => e.append(k));
+  return e;
+}
+async function run(q) { const { data, error } = await q; if (error) { say(error.message); throw error; } say(''); return data; }
+
+// ---------- Sesión ----------
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  $('login').classList.toggle('hidden', !!session);
+  $('app').classList.toggle('hidden', !session);
+  if (session) await init();
+}
+$('loginForm').onsubmit = async e => {
+  e.preventDefault();
+  const { error } = await sb.auth.signInWithPassword({ email: $('email').value, password: $('pass').value });
+  if (error) return alert(error.message);
+  boot();
+};
+$('logout').onclick = async () => { await sb.auth.signOut(); boot(); };
+
+// ---------- Pestañas ----------
+$('tabs').onclick = e => {
+  const t = e.target.dataset.t; if (!t) return;
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b === e.target));
+  ['inv', 'list', 'menu', 'tickets'].forEach(x => $('t-' + x).classList.toggle('hidden', x !== t));
+};
+
+async function init() {
+  stores = await run(sb.from('stores').select('*').order('name'));
+  $('mStore').replaceChildren(...stores.map(s => el('option', { value: s.id, textContent: s.name })));
+  const b = await run(sb.from('settings').select('value').eq('key', 'mercadona_budget').maybeSingle());
+  if (b) budget = b.value;
+  await Promise.all([loadInv(), loadList(), loadMenu()]);
+}
+const mercadonaId = () => stores.find(s => s.name === 'Mercadona')?.id;
+
+// ---------- INVENTARIO ----------
+async function loadInv() {
+  const rows = await run(sb.from('inventory').select('id,quantity,location,expires_on,items(name,unit)').order('expires_on', { nullsFirst: false }));
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  $('invList').replaceChildren(...rows.map(r => {
+    const days = r.expires_on ? Math.round((new Date(r.expires_on) - today) / 864e5) : null;
+    const left = el('div', {}, el('strong', { textContent: r.items.name }),
+      el('div', { className: 'mute', textContent: `${r.quantity} ${r.items.unit} · ${r.location}` }));
+    if (days !== null) left.append(el('div', { className: days <= 3 ? 'soon' : 'mute',
+      textContent: days < 0 ? `Caducado hace ${-days} d` : `Caduca en ${days} d (${r.expires_on})` }));
+    const minus = el('button', { className: 'btn ghost', textContent: '−1', onclick: () => change(r, -1) });
+    const del = el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => { await run(sb.from('inventory').delete().eq('id', r.id)); loadInv(); } });
+    return el('li', {}, left, el('div', { className: 'row' }, minus, del));
+  }));
+}
+async function change(r, d) {
+  const q = Math.max(0, r.quantity + d);
+  await run(q === 0 ? sb.from('inventory').delete().eq('id', r.id) : sb.from('inventory').update({ quantity: q }).eq('id', r.id));
+  loadInv();
+}
+$('invForm').onsubmit = async e => {
+  e.preventDefault();
+  const name = $('iName').value.trim();
+  let item = await run(sb.from('items').select('id').ilike('name', name).maybeSingle());
+  if (!item) item = await run(sb.from('items').insert({ name, unit: $('iUnit').value }).select('id').single());
+  await run(sb.from('inventory').insert({
+    item_id: item.id, quantity: +$('iQty').value, location: $('iLoc').value, expires_on: $('iExp').value || null
+  }));
+  e.target.reset(); $('iQty').value = 1; loadInv();
+};
+
+// ---------- LISTA DE LA COMPRA + PRESUPUESTO ----------
+async function loadList() {
+  const rows = await run(sb.from('shopping_list').select('*, stores(name)').order('created_at'));
+  $('shopList').replaceChildren(...rows.map(r => {
+    const chk = el('input', { type: 'checkbox', checked: r.done, onchange: async () => { await run(sb.from('shopping_list').update({ done: chk.checked }).eq('id', r.id)); } });
+    const del = el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => { await run(sb.from('shopping_list').delete().eq('id', r.id)); loadList(); } });
+    return el('li', {}, el('label', {}, chk, ` ${r.quantity}× ${r.name} `, el('span', { className: 'mute', textContent: `· ${r.stores?.name || ''}` })),
+      el('div', { className: 'row' }, el('span', { textContent: eur(r.est_price) }), del));
+  }));
+  // Presupuesto: solo Mercadona
+  const total = rows.filter(r => r.store_id === mercadonaId()).reduce((s, r) => s + Number(r.est_price || 0), 0);
+  const pct = Math.min(100, total / budget.max * 100);
+  const bar = $('budgetBar'); bar.firstElementChild.style.width = pct + '%';
+  bar.className = 'bar' + (total > budget.max ? ' over' : total < budget.min ? ' low' : '');
+  $('budgetTxt').textContent = `${eur(total)} de ${budget.min}–${budget.max} € · ` +
+    (total > budget.max ? `te pasas ${eur(total - budget.max)}` : total < budget.min ? `faltan ${eur(budget.min - total)} para el mínimo` : 'dentro del rango ✓');
+}
+$('searchForm').onsubmit = async e => {
+  e.preventDefault();
+  const term = $('q').value.trim(); if (!term) return;
+  const rows = await run(sb.from('catalog_products').select('*').ilike('name', `%${term}%`).limit(15));
+  if (!rows.length) { $('searchRes').replaceChildren(el('li', { className: 'mute', textContent: 'Sin resultados (¿has cargado ya el catálogo?)' })); return; }
+  $('searchRes').replaceChildren(...rows.map(p => el('li', {},
+    el('div', {}, el('strong', { textContent: p.name }), el('div', { className: 'mute', textContent: `${p.packaging || ''} · ${eur(p.price)}` })),
+    el('button', { className: 'btn', textContent: '+', onclick: async () => {
+      await run(sb.from('shopping_list').insert({ name: p.name, store_id: mercadonaId(), catalog_product_id: p.id, est_price: p.price }));
+      loadList();
+    } }))));
+};
+$('manualForm').onsubmit = async e => {
+  e.preventDefault();
+  await run(sb.from('shopping_list').insert({ name: $('mName').value.trim(), est_price: +$('mPrice').value || 0, store_id: $('mStore').value }));
+  e.target.reset(); loadList();
+};
+
+// ---------- MENÚ SEMANAL ----------
+function weekDays() {
+  const d = new Date(); const dow = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dow);
+  return [...Array(7)].map((_, i) => { const x = new Date(d); x.setDate(d.getDate() + i); return x; });
+}
+const iso = d => d.toLocaleDateString('sv');   // YYYY-MM-DD en hora local
+async function loadMenu() {
+  const days = weekDays();
+  const rows = await run(sb.from('meal_plan').select('*').gte('day', iso(days[0])).lte('day', iso(days[6])));
+  const get = (d, m) => rows.find(r => r.day === iso(d) && r.meal === m)?.title || '';
+  const cells = [el('b'), el('b', { textContent: 'Comida' }), el('b', { textContent: 'Cena' })];
+  days.forEach(d => {
+    cells.push(el('span', { textContent: d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }) }));
+    ['comida', 'cena'].forEach(m => cells.push(el('input', {
+      value: get(d, m), placeholder: '—',
+      onchange: async ev => {
+        await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: ev.target.value }, { onConflict: 'day,meal' }));
+      }
+    })));
+  });
+  $('menuGrid').replaceChildren(...cells);
+}
+
+boot();
+</script>
+</body>
+</html>
