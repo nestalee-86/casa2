@@ -123,13 +123,20 @@
         </form>
       </div>
       <div class="card">
-        <div class="row" style="justify-content:space-between"><h2 style="margin:0">Lista</h2><button class="btn ghost" id="clearList">Vaciar lista</button></div>
+        <div class="row" style="justify-content:space-between"><h2 style="margin:0">🛒 Para esta compra</h2><button class="btn ghost" id="clearList">Vaciar lista</button></div>
+        <div class="row" style="margin:8px 0">
+          <button class="btn" id="planBtn">🎯 Preparar compra dentro del presupuesto</button>
+          <button class="btn ghost" id="allTodayBtn">Todo para hoy</button>
+        </div>
+        <div class="mute">Pon la prioridad de cada producto y la app elige qué comprar hoy para quedar entre el mínimo y el máximo. Lo demás queda pendiente. ⚖ marca lo que se compra al peso: al tacharlo te pide el precio final.</div>
         <ul id="shopList"></ul>
+        <div class="row" style="margin-top:10px"><button class="btn" id="finishBtn">✔ Terminar compra</button></div>
         <form id="saveListForm" class="row" style="margin-top:10px">
           <input id="listName" placeholder="Nombre para guardar (ej. Compra semana 1)">
           <button class="btn">💾 Guardar esta lista</button>
         </form>
       </div>
+      <div class="card hidden" id="laterCard"><h2>⏭ Pendiente para la próxima compra</h2><ul id="laterList"></ul></div>
       <div class="card"><h2>Listas guardadas</h2><ul id="savedList"></ul></div>
     </div>
 
@@ -347,22 +354,106 @@ $('invForm').onsubmit = async e => {
 };
 
 // ---------- LISTA DE LA COMPRA + PRESUPUESTO ----------
+const linePrice = r => Number(r.final_price ?? r.est_price ?? 0);
+const parsePrice = v => { const n = parseFloat(String(v).replace(',', '.')); return Number.isFinite(n) && n >= 0 ? n : null; };
+// Producto que se vende suelto al peso (precio del catálogo = precio por kg): su precio final solo se conoce en caja
+const isLoose = p => !!p && (p.unit_format || '').toLowerCase() === 'kg' && Math.abs(Number(p.price) - Number(p.unit_price)) < 0.01
+  && !/malla|bolsa|bandeja|paquete|pack|caja|tarro|lata|pote|botella|brik|saco/i.test(p.packaging || '');
+const PRIO = { 1: '⭐ Esencial', 2: '● Normal', 3: '○ Puede esperar' };
+
 async function loadList() {
   const rows = await run(sb.from('shopping_list').select('*, stores(name)').order('created_at'));
-  $('shopList').replaceChildren(...rows.map(r => {
-    const chk = el('input', { type: 'checkbox', checked: r.done, onchange: async () => { await run(sb.from('shopping_list').update({ done: chk.checked }).eq('id', r.id)); } });
+  const merc = mercadonaId();
+  const fmt = n => Number(n).toFixed(2).replace('.', ',');
+  const update = async (r, patch) => { await run(sb.from('shopping_list').update(patch).eq('id', r.id)); loadList(); };
+  const ask = r => { const v = prompt(`Precio final de "${r.name}" en € (lo que marca la báscula/ticket)`, fmt(linePrice(r))); return v === null ? undefined : parsePrice(v); };
+  const line = (r, later) => {
+    const chk = el('input', { type: 'checkbox', checked: r.done, disabled: later, onchange: () => {
+      if (chk.checked && r.weighed && r.final_price == null) {            // al peso: pedir el precio real
+        const v = ask(r); if (v === undefined || v === null) { chk.checked = false; return; }
+        return update(r, { done: true, final_price: v });
+      }
+      update(r, { done: chk.checked });
+    } });
+    const priceTxt = (r.weighed && r.final_price == null ? '≈ ' : '') + eur(linePrice(r));
+    const price = r.weighed
+      ? el('button', { className: 'btn ghost', textContent: priceTxt + ' ✎', title: 'Al peso: toca para poner el precio final',
+          onclick: () => { const v = ask(r); if (v !== undefined && v !== null) update(r, { final_price: v }); } })
+      : el('span', { textContent: priceTxt });
+    const prio = el('select', { onchange: () => update(r, { priority: +prio.value }) },
+      ...Object.entries(PRIO).map(([v, t]) => el('option', { value: v, textContent: t, selected: +v === (r.priority ?? 2) })));
+    const loose = el('button', { className: 'btn ghost', textContent: '⚖', title: 'Producto al peso (precio estimado)',
+      style: r.weighed ? 'background:#fff3d6' : '', onclick: () => update(r, { weighed: !r.weighed, final_price: null }) });
+    const move = el('button', { className: 'btn ghost', textContent: later ? '↩ A esta compra' : '⏭ Dejar para la próxima', onclick: () => update(r, { selected: later }) });
     const del = el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => { await run(sb.from('shopping_list').delete().eq('id', r.id)); loadList(); } });
-    return el('li', {}, el('label', {}, chk, ` ${r.quantity}× ${r.name} `, el('span', { className: 'mute', textContent: `· ${r.stores?.name || ''}` })),
-      el('div', { className: 'row' }, el('span', { textContent: eur(r.est_price) }), del));
-  }));
-  // Presupuesto: solo Mercadona
-  const total = rows.filter(r => r.store_id === mercadonaId()).reduce((s, r) => s + Number(r.est_price || 0), 0);
-  const pct = Math.min(100, total / budget.max * 100);
-  const bar = $('budgetBar'); bar.firstElementChild.style.width = pct + '%';
+    return el('li', { style: 'display:block' },
+      el('div', { className: 'row', style: 'justify-content:space-between' },
+        el('label', { style: r.done ? 'text-decoration:line-through;opacity:.6' : '' }, chk, ` ${r.quantity}× ${r.name} `,
+          el('span', { className: 'mute', textContent: `· ${r.stores?.name || ''}` })), price),
+      el('div', { className: 'row', style: 'margin-top:4px' }, prio, loose, move, del));
+  };
+  const today = rows.filter(r => r.selected !== false), later = rows.filter(r => r.selected === false);
+  $('shopList').replaceChildren(...today.map(r => line(r, false)));
+  $('laterList').replaceChildren(...later.map(r => line(r, true)));
+  $('laterCard').classList.toggle('hidden', !later.length);
+  // Presupuesto: solo Mercadona y solo lo que va en esta compra
+  const mine = today.filter(r => r.store_id === merc);
+  const total = mine.reduce((s, r) => s + linePrice(r), 0);
+  const spent = mine.filter(r => r.done).reduce((s, r) => s + linePrice(r), 0);
+  const estimated = mine.filter(r => r.weighed && r.final_price == null).length;
+  const bar = $('budgetBar'); bar.firstElementChild.style.width = Math.min(100, total / budget.max * 100) + '%';
   bar.className = 'bar' + (total > budget.max ? ' over' : total < budget.min ? ' low' : '');
   $('budgetTxt').textContent = `${eur(total)} de ${budget.min}–${budget.max} € · ` +
-    (total > budget.max ? `te pasas ${eur(total - budget.max)}` : total < budget.min ? `faltan ${eur(budget.min - total)} para el mínimo` : 'dentro del rango ✓');
+    (total > budget.max ? `te pasas ${eur(total - budget.max)}` : total < budget.min ? `faltan ${eur(budget.min - total)} para el mínimo` : 'dentro del rango ✓') +
+    (spent ? ` · en el carro ${eur(spent)}` : '') + (estimated ? ` · ${estimated} al peso (estimado)` : '') + (later.length ? ` · ${later.length} para la próxima` : '');
 }
+
+// Elige qué productos entran en esta compra: esenciales primero y, dentro de cada prioridad, la combinación que más se acerca al máximo
+function bestSubset(items, cap) {                       // mochila 0/1 en céntimos
+  const n = items.length, dp = new Int32Array(cap + 1), take = items.map(() => new Uint8Array(cap + 1));
+  for (let i = 0; i < n; i++) for (let j = cap; j >= items[i].c; j--) {
+    const v = dp[j - items[i].c] + items[i].c;
+    if (v > dp[j]) { dp[j] = v; take[i][j] = 1; }
+  }
+  const out = []; let j = cap;
+  for (let i = n - 1; i >= 0; i--) if (take[i][j]) { out.push(items[i]); j -= items[i].c; }
+  return out;
+}
+$('planBtn').onclick = async () => {
+  const rows = await run(sb.from('shopping_list').select('*'));
+  const merc = mercadonaId(), open = rows.filter(r => !r.done);
+  const cost = r => Math.round(linePrice(r) * (r.weighed && r.final_price == null ? 1.1 : 1) * 100);   // +10 % de margen en lo que se pesa
+  let cap = Math.round(budget.max * 100) - rows.filter(r => r.done && r.store_id === merc).reduce((s, r) => s + Math.round(linePrice(r) * 100), 0);
+  const mine = open.filter(r => r.store_id === merc);
+  const chosen = new Set([...open.filter(r => r.store_id !== merc), ...mine.filter(r => cost(r) === 0)].map(r => r.id));   // mercadillo y sin precio: siempre
+  for (const prio of [1, 2, 3]) {
+    const group = mine.filter(r => (r.priority ?? 2) === prio && cost(r) > 0 && cost(r) <= cap).map(r => ({ id: r.id, c: cost(r), r }));
+    for (const x of bestSubset(group, cap)) { chosen.add(x.id); cap -= x.c; }
+  }
+  const yes = open.filter(r => chosen.has(r.id)).map(r => r.id), no = open.filter(r => !chosen.has(r.id));
+  if (yes.length) await run(sb.from('shopping_list').update({ selected: true }).in('id', yes));
+  if (no.length) await run(sb.from('shopping_list').update({ selected: false }).in('id', no.map(r => r.id)));
+  await loadList();
+  const total = mine.filter(r => chosen.has(r.id)).reduce((s, r) => s + linePrice(r), 0) + rows.filter(r => r.done && r.store_id === merc).reduce((s, r) => s + linePrice(r), 0);
+  const skippedEssential = no.filter(r => (r.priority ?? 2) === 1);
+  say(`Compra preparada: Mercadona ≈ ${eur(total)}, ${no.length} producto${no.length === 1 ? '' : 's'} para la próxima.` +
+    (total < budget.min ? ` Aún no llegas al mínimo (${eur(budget.min)}): la lista es corta.` : '') +
+    (skippedEssential.length ? ` ⚠ Esenciales que no caben: ${skippedEssential.map(r => r.name).join(', ')}.` : ''),
+    total >= budget.min && !skippedEssential.length);
+};
+$('allTodayBtn').onclick = async () => { await run(sb.from('shopping_list').update({ selected: true }).eq('done', false)); loadList(); };
+$('finishBtn').onclick = async () => {
+  const rows = await run(sb.from('shopping_list').select('*'));
+  const bought = rows.filter(r => r.done);
+  if (!bought.length) return say('Marca primero lo que has comprado.');
+  const spent = bought.filter(r => r.store_id === mercadonaId()).reduce((s, r) => s + linePrice(r), 0);
+  if (!confirm(`¿Terminar la compra? Se quitan ${bought.length} productos marcados (Mercadona: ${eur(spent)}). Lo demás queda pendiente para la próxima.`)) return;
+  await run(sb.from('shopping_list').delete().in('id', bought.map(r => r.id)));
+  await run(sb.from('shopping_list').update({ selected: false }).eq('done', false));
+  await loadList();
+  say(`Compra terminada: Mercadona ${eur(spent)}` + (spent > budget.max ? ' (te pasaste del máximo)' : spent < budget.min ? ' (por debajo del mínimo)' : ' ✓ dentro del rango') +
+    '. Importa el ticket para sumar lo comprado al inventario.', spent <= budget.max);
+};
 $('searchForm').onsubmit = async e => {
   e.preventDefault();
   const term = $('q').value.trim(); if (!term) return;
@@ -371,7 +462,7 @@ $('searchForm').onsubmit = async e => {
   $('searchRes').replaceChildren(...rows.map(p => el('li', {},
     el('div', {}, el('strong', { textContent: p.name }), el('div', { className: 'mute', textContent: `${p.packaging || ''} · ${eur(p.price)}` })),
     el('button', { className: 'btn', textContent: '+', onclick: async () => {
-      await run(sb.from('shopping_list').insert({ name: p.name, store_id: mercadonaId(), catalog_product_id: p.id, est_price: p.price }));
+      await run(sb.from('shopping_list').insert({ name: p.name, store_id: mercadonaId(), catalog_product_id: p.id, est_price: p.price, weighed: isLoose(p) }));
       loadList();
     } }))));
 };
@@ -636,14 +727,15 @@ $('proposeBtn').onclick = async () => {
     for (const i of r.recipe_ingredients) {
       const c = need.get(i.item_id) || { item_id: i.item_id, name: i.items.name, unit: i.items.unit, qty: 0 };
       c.qty += Number(i.quantity || 1); need.set(i.item_id, c);
+      if (!c.first || p.day < c.first) c.first = p.day;                 // primer día del menú en que se necesita
     }
   }
   if (!need.size) return say('El menú no tiene recetas con ingredientes todavía.');
   const st = await run(sb.from('stock').select('item_id,quantity'));
   const have = new Map(st.map(s => [s.item_id, Number(s.quantity)]));
-  const list = await run(sb.from('shopping_list').select('item_id,name,done,est_price,store_id'));
+  const list = await run(sb.from('shopping_list').select('item_id,name,done,est_price,final_price,selected,store_id'));
   const inList = new Set(list.filter(r => !r.done && r.item_id).map(r => r.item_id));
-  listTotalMerc = list.filter(r => r.store_id === mercadonaId()).reduce((s, r) => s + Number(r.est_price || 0), 0);
+  listTotalMerc = list.filter(r => r.store_id === mercadonaId() && r.selected !== false).reduce((s, r) => s + linePrice(r), 0);
   const missing = [...need.values()].map(n => ({ ...n, missing: n.qty - (have.get(n.item_id) || 0) }))
     .filter(n => n.missing > 0 && !inList.has(n.item_id));
   if (!missing.length) return say('¡Ya tenéis todo lo del menú o está en la lista!', true);
@@ -737,9 +829,11 @@ function renderProposal() {
 }
 $('pCancel').onclick = () => $('proposal').classList.add('hidden');
 $('pAdd').onclick = async () => {
+  const lim = new Date(); lim.setDate(lim.getDate() + 2); const limIso = iso(lim);
   const rows = proposals.filter(p => p.on).map(p => ({
     name: p.prod?.name || p.name, quantity: p.packs, item_id: p.item_id,
-    catalog_product_id: p.prod?.id ?? null, store_id: p.prod ? mercadonaId() : mercadilloId(), est_price: p.est
+    catalog_product_id: p.prod?.id ?? null, store_id: p.prod ? mercadonaId() : mercadilloId(), est_price: p.est,
+    weighed: isLoose(p.prod), priority: p.first && p.first <= limIso ? 1 : 2     // lo que se necesita en los próximos 2 días es esencial
   }));
   if (rows.length) await run(sb.from('shopping_list').insert(rows));
   // recordar el producto elegido para la próxima vez
@@ -886,10 +980,11 @@ $('saveListForm').onsubmit = async e => {
 async function loadSavedList(r) {
   const lines = await run(sb.from('saved_list_lines').select('*').eq('list_id', r.id));
   const ids = [...new Set(lines.map(l => l.catalog_product_id).filter(Boolean))];
-  const prices = new Map();
-  if (ids.length) (await run(sb.from('catalog_products').select('id,price').in('id', ids))).forEach(p => prices.set(p.id, Number(p.price)));
+  const prices = new Map(), prods = new Map();
+  if (ids.length) (await run(sb.from('catalog_products').select('id,price,unit_price,unit_format,packaging').in('id', ids))).forEach(p => { prices.set(p.id, Number(p.price)); prods.set(p.id, p); });
   await run(sb.from('shopping_list').insert(lines.map(l => ({
     name: l.name, quantity: l.quantity, store_id: l.store_id, item_id: l.item_id, catalog_product_id: l.catalog_product_id,
+    weighed: isLoose(prods.get(l.catalog_product_id)),
     est_price: prices.has(l.catalog_product_id) ? +(prices.get(l.catalog_product_id) * l.quantity).toFixed(2) : l.est_price }))));
   await loadList(); say(`Lista "${r.name}" añadida con los precios actuales del catálogo.`, true);
 }
