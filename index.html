@@ -72,11 +72,26 @@
         <form id="invForm" class="row">
           <input id="iName" placeholder="Producto (ej. Arroz)" required>
           <input id="iQty" type="number" step="any" min="0" value="1" required>
-          <select id="iUnit"><option>ud</option><option>kg</option><option>g</option><option>l</option><option>ml</option><option>paquete</option></select>
+          <select id="iUnit"><option value="ud">unidades</option><option value="kg">kilos (kg)</option><option value="g">gramos (g)</option><option value="l">litros (l)</option><option value="ml">mililitros (ml)</option><option value="paquete">paquetes</option></select>
           <select id="iLoc"><option>despensa</option><option>nevera</option><option>congelador</option><option>otro</option></select>
           <input id="iExp" type="date" title="Caducidad">
           <button class="btn">Añadir</button>
         </form>
+      </div>
+      <div class="card">
+        <h2>Añadir desde una foto</h2>
+        <div class="row">
+          <button type="button" class="btn" id="scanBtn">📷 Leer despensa / caducidad desde foto</button>
+          <input type="file" id="scanFile" accept="image/*" hidden>
+        </div>
+        <div class="mute" style="margin-top:6px">Sirve para una balda entera o para un solo producto con su fecha. La foto no se guarda, solo se lee.</div>
+      </div>
+      <div class="card hidden" id="scanCard">
+        <h2>Revisa lo detectado</h2>
+        <div class="mute">Corrige cantidades, unidades y fechas. Desmarca lo que no quieras añadir.</div>
+        <div id="scanDoubts" class="soon" style="font-size:.9rem;margin-top:6px"></div>
+        <div id="scanRows" style="display:grid;gap:8px;margin:10px 0"></div>
+        <div class="row"><button class="btn" id="scanAdd">Añadir al inventario</button><button class="btn ghost" id="scanCancel">Descartar</button></div>
       </div>
       <div class="card"><h2>Lo que hay en casa</h2><ul id="invList"></ul></div>
     </div>
@@ -150,13 +165,16 @@
             <label><input type="checkbox" name="rMeal" value="comida" checked> Comida</label>
             <label><input type="checkbox" name="rMeal" value="cena" checked> Cena</label>
           </div>
-          <textarea id="rIngs" rows="5" placeholder="Un ingrediente por línea: nombre, cantidad, unidad&#10;lentejas, 0.25, kg&#10;zanahoria, 2, ud&#10;cebolla, 1, ud"></textarea>
+          <div><strong>Ingredientes</strong></div>
+          <div id="ingRows" style="display:grid;gap:6px"></div>
+          <datalist id="itemNames"></datalist>
+          <div><button type="button" class="btn ghost" id="addIng">+ Añadir ingrediente</button></div>
           <div class="row">
             <button class="btn" id="rSubmit">Guardar receta</button>
             <button type="button" class="btn ghost hidden" id="rCancel">Cancelar edición</button>
           </div>
         </form>
-        <div class="mute">Para 2 personas. La cantidad va en la misma unidad que uses en el inventario.</div>
+        <div class="mute">Al escribir un ingrediente que ya tienes en el inventario, la unidad se rellena sola. Así las cantidades siempre cuadran.</div>
       </div>
       <div class="card"><h2>Mis recetas</h2><ul id="recipeList"></ul></div>
     </div>
@@ -193,12 +211,10 @@
 <script type="module">
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 
-// ====== PEGA AQUÍ TUS DATOS (Supabase > Project Settings > API) ======
-const SUPABASE_URL = 'https://nljxhosftdrxrxqkmlow.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_AqFZ2VJ8HuQfqxBfRc-DIA_J45Mn-s7';   // la "anon/publishable", NUNCA la service_role
-// =====================================================================
-
-const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+// Los datos de conexión viven en config.js (se crea una sola vez y no se vuelve a tocar)
+const cfg = await import('./config.js').catch(() => null);
+if (!cfg) { document.body.textContent = 'Falta el archivo config.js junto a index.html (ver instrucciones).'; throw new Error('config.js no encontrado'); }
+const sb = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
 const $ = id => document.getElementById(id);
 let stores = [], budget = { min: 20, max: 25 };
 
@@ -320,7 +336,35 @@ function weekDays() {
 }
 const iso = d => d.toLocaleDateString('sv');   // YYYY-MM-DD en hora local
 const MEALS = ['desayuno', 'comida', 'cena'];
-let recipes = [], tastes = [];
+let recipes = [], tastes = [], itemsCache = new Map();   // itemsCache: nombre en minúsculas -> unidad
+const UNITS = [['ud', 'unidades'], ['g', 'gramos (g)'], ['kg', 'kilos (kg)'], ['ml', 'mililitros (ml)'], ['l', 'litros (l)'], ['paquete', 'paquetes']];
+function addIngRow(n = '', q = '', u = 'ud') {
+  const name = el('input', { placeholder: 'Ingrediente (ej. ajo)', value: n });
+  name.setAttribute('list', 'itemNames');
+  const qty = el('input', { type: 'number', step: 'any', min: '0', placeholder: 'Cant.', value: q });
+  const unit = el('select', {}, ...UNITS.map(([v, l]) => el('option', { value: v, textContent: l, selected: v === u })));
+  name.onchange = () => { const k = itemsCache.get(name.value.trim().toLowerCase()); if (k) unit.value = k; };
+  const row = el('div', { className: 'row ing' }, name, qty, unit,
+    el('button', { type: 'button', className: 'btn ghost', textContent: '✕', onclick: () => row.remove() }));
+  $('ingRows').append(row);
+  return name;
+}
+function setIngredients(list) {
+  $('ingRows').replaceChildren();
+  list.forEach(i => addIngRow(i.n, i.q, i.u));
+  if (!list.length) addIngRow();
+}
+const getIngredients = () => [...document.querySelectorAll('#ingRows .ing')].map(r => {
+  const [n, q, u] = r.querySelectorAll('input, select');
+  return { n: n.value.trim(), q: parseFloat(String(q.value).replace(',', '.')) || 1, u: u.value };
+}).filter(x => x.n);
+$('addIng').onclick = () => addIngRow().focus();
+const FAM = { g: ['m', 1], kg: ['m', 1000], ml: ['v', 1], l: ['v', 1000] };   // masa / volumen
+function convertUnit(q, from, to) {
+  if (from === to) return q;
+  const a = FAM[from], b = FAM[to];
+  return a && b && a[0] === b[0] ? +(q * a[1] / b[1]).toFixed(3) : null;
+}
 const weekRange = () => { const d = weekDays(); return [iso(d[0]), iso(d[6])]; };
 const getPlan = () => { const [a, b] = weekRange(); return run(sb.from('meal_plan').select('*').gte('day', a).lte('day', b)); };
 
@@ -356,6 +400,9 @@ $('clearWeek').onclick = async () => {
 async function loadRecipes() {
   recipes = await run(sb.from('recipes').select('id,name,meals,rating,tags,servings,recipe_ingredients(item_id,quantity,items(name,unit))').order('name'));
   tastes = await run(sb.from('tastes').select('*').order('level', { ascending: false }));
+  const its = await run(sb.from('items').select('name,unit').order('name'));
+  itemsCache = new Map(its.map(i => [i.name.toLowerCase(), i.unit]));
+  $('itemNames').replaceChildren(...its.map(i => el('option', { value: i.name })));
   $('recipeNames').replaceChildren(...recipes.map(r => el('option', { value: r.name })));
   $('recipeList').replaceChildren(...recipes.map(r => {
     const ings = r.recipe_ingredients.map(i => `${i.quantity ?? ''} ${i.items.unit} ${i.items.name}`.trim()).join(', ');
@@ -383,17 +430,18 @@ $('recipeForm').onsubmit = async e => {
   e.preventDefault();
   const meals = [...document.querySelectorAll('input[name=rMeal]:checked')].map(c => c.value);
   if (!meals.length) return say('Elige al menos un momento del día.');
-  const lines = $('rIngs').value.split('\n').map(l => l.trim()).filter(Boolean);
+  const lines = getIngredients();
+  const bad = lines.find(x => itemsCache.has(x.n.toLowerCase()) && itemsCache.get(x.n.toLowerCase()) !== x.u);
+  if (bad) return say(`"${bad.n}" ya existe en tu inventario medido en ${itemsCache.get(bad.n.toLowerCase())}. Elige esa unidad para que las cantidades cuadren.`);
   const name = $('rName').value.trim();
   let recId = editingId;
   const servings = Math.max(1, parseInt($('rServ').value) || 2);
   if (recId) await run(sb.from('recipes').update({ name, meals, servings }).eq('id', recId));
   else recId = (await run(sb.from('recipes').insert({ name, meals, servings }).select('id').single())).id;
   const ings = new Map();
-  for (const l of lines) {
-    const [n, q, u] = l.split(',').map(s => s.trim());
-    const id = await findOrCreateItem(n, u || 'ud');
-    ings.set(id, { recipe_id: recId, item_id: id, quantity: parseFloat((q || '1').replace(',', '.')) || 1 });
+  for (const { n, q, u } of lines) {
+    const id = await findOrCreateItem(n, u);
+    ings.set(id, { recipe_id: recId, item_id: id, quantity: q });
   }
   if (editingId) await run(sb.from('recipe_ingredients').delete().eq('recipe_id', recId));
   if (ings.size) await run(sb.from('recipe_ingredients').insert([...ings.values()]));
@@ -409,14 +457,14 @@ function startEdit(r) {
   editingId = r.id;
   $('rName').value = r.name; $('rServ').value = r.servings || 2; $('rDoubts').textContent = '';
   document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = (r.meals || []).includes(c.value); });
-  $('rIngs').value = r.recipe_ingredients.map(i => `${i.items.name}, ${i.quantity ?? 1}, ${i.items.unit}`).join('\n');
+  setIngredients(r.recipe_ingredients.map(i => ({ n: i.items.name, q: i.quantity ?? 1, u: i.items.unit })));
   $('rTitle').textContent = 'Editando: ' + r.name;
   $('rSubmit').textContent = 'Guardar cambios';
   $('rCancel').classList.remove('hidden');
   $('rName').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 function stopEdit() {
-  editingId = null; $('recipeForm').reset();
+  editingId = null; $('recipeForm').reset(); setIngredients([]); $('rDoubts').textContent = '';
   document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = c.value !== 'desayuno'; });
   $('rTitle').textContent = 'Nueva receta'; $('rSubmit').textContent = 'Guardar receta';
   $('rCancel').classList.add('hidden');
@@ -585,12 +633,79 @@ function fillRecipeForm(r) {
   $('rName').value = r.nombre || '';
   $('rServ').value = r.personas || 2;
   document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = (r.momentos || ['comida', 'cena']).includes(c.value); });
-  $('rIngs').value = (r.ingredientes || []).map(i => `${i.nombre}, ${i.cantidad ?? 1}, ${i.unidad || 'ud'}`).join('\n');
+  setIngredients((r.ingredientes || []).map(i => {
+    let q = i.cantidad ?? 1, u = UNITS.some(([v]) => v === i.unidad) ? i.unidad : 'ud';
+    const known = itemsCache.get((i.nombre || '').toLowerCase());
+    if (known && known !== u) { const c = convertUnit(q, u, known); if (c !== null) { q = c; u = known; } }   // 400 g -> 0,4 kg si el producto está en kg
+    return { n: i.nombre, q, u };
+  }));
   $('rDoubts').textContent = (r.dudas || []).length ? '⚠ Revisa: ' + r.dudas.join(' · ') : '';
   say('Receta leída. Revisa nombre, cantidades y unidades y pulsa "Guardar receta".', true);
   $('rName').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
+// ---------- Leer despensa / caducidad desde foto ----------
+async function readImage(kind, file, max = 2000) {
+  const image = await imgToBase64(file, max);
+  const { data, error } = await sb.functions.invoke('leer-imagen', { body: { kind, image, mime: 'image/jpeg' } });
+  if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+  return data.result;
+}
+// Cantidad y unidad por defecto según lo que se lee y lo que ya existe en el inventario
+function scanDefaults(p) {
+  const n = Number(p.paquetes) || 1;
+  const known = itemsCache.get((p.nombre || '').toLowerCase());
+  const fam = { g: 'kg', kg: 'kg', ml: 'l', l: 'l' };
+  if (p.contenido_valor && fam[p.contenido_unidad]) {
+    const total = n * p.contenido_valor;                                     // en la unidad del envase
+    const target = known && FAM[known] ? known : fam[p.contenido_unidad];     // nuevo producto: kg o l
+    const c = convertUnit(total, p.contenido_unidad, target);
+    if (c !== null) return { q: c, u: target };
+  }
+  return { q: n, u: known || 'ud' };
+}
+function addScanRow(p) {
+  const d = scanDefaults(p);
+  const chk = el('input', { type: 'checkbox', checked: true });
+  const name = el('input', { value: p.nombre || '', placeholder: 'Producto' });
+  const qty = el('input', { type: 'number', step: 'any', min: '0', value: d.q });
+  const unit = el('select', {}, ...UNITS.map(([v, l]) => el('option', { value: v, textContent: l, selected: v === d.u })));
+  const loc = el('select', {}, ...['despensa', 'nevera', 'congelador', 'otro'].map(v => el('option', { value: v, textContent: v, selected: v === p.ubicacion })));
+  const exp = el('input', { type: 'date', value: /^\d{4}-\d{2}-\d{2}$/.test(p.caducidad || '') ? p.caducidad : '', title: 'Caducidad' });
+  $('scanRows').append(el('div', { className: 'row scan' }, chk, name, qty, unit, loc, exp));
+}
+$('scanBtn').onclick = () => $('scanFile').click();
+$('scanFile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  say('Leyendo la foto… (unos segundos)', true);
+  try {
+    const r = await readImage('despensa', f);
+    (r.productos || []).forEach(addScanRow);
+    $('scanDoubts').textContent = (r.dudas || []).length ? '⚠ Revisa: ' + r.dudas.join(' · ') : '';
+    $('scanCard').classList.toggle('hidden', !$('scanRows').children.length);
+    say($('scanRows').children.length ? 'Foto leída. Revisa la lista antes de añadir.' : 'No he detectado productos en esa foto.', true);
+  } catch (err) { say('No se pudo leer la foto: ' + (err.message || err)); }
+  e.target.value = '';
+};
+$('scanCancel').onclick = () => { $('scanRows').replaceChildren(); $('scanCard').classList.add('hidden'); };
+$('scanAdd').onclick = async () => {
+  const rows = [...document.querySelectorAll('#scanRows .scan')].map(r => {
+    const [chk, name, qty, unit, loc, exp] = r.querySelectorAll('input, select');
+    return { on: chk.checked, n: name.value.trim(), q: parseFloat(qty.value), u: unit.value, loc: loc.value, exp: exp.value || null };
+  }).filter(r => r.on && r.n);
+  const bad = rows.find(r => !(r.q > 0) || (itemsCache.has(r.n.toLowerCase()) && itemsCache.get(r.n.toLowerCase()) !== r.u));
+  if (bad) return say(!(bad.q > 0) ? `Pon una cantidad en "${bad.n}".` :
+    `"${bad.n}" ya existe medido en ${itemsCache.get(bad.n.toLowerCase())}. Elige esa unidad.`);
+  for (const r of rows) {
+    const id = await findOrCreateItem(r.n, r.u);
+    await run(sb.from('inventory').insert({ item_id: id, quantity: r.q, location: r.loc, expires_on: r.exp, source: 'foto' }));
+  }
+  $('scanRows').replaceChildren(); $('scanCard').classList.add('hidden');
+  await Promise.all([loadInv(), loadRecipes()]);
+  say(`${rows.length} productos añadidos al inventario.`, true);
+};
+
+setIngredients([]);
 boot();
 </script>
 </body>
