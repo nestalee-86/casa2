@@ -367,7 +367,7 @@ function weekDays() {
 }
 const iso = d => d.toLocaleDateString('sv');   // YYYY-MM-DD en hora local
 const MEALS = ['desayuno', 'comida', 'cena'];
-let recipes = [], tastes = [], itemsCache = new Map();   // itemsCache: nombre en minúsculas -> unidad
+let recipes = [], tastes = [], itemsCache = new Map(), packCache = new Map();   // packCache: nombre -> unidades por envase   // itemsCache: nombre en minúsculas -> unidad
 const UNITS = [['ud', 'unidades'], ['g', 'gramos (g)'], ['kg', 'kilos (kg)'], ['ml', 'mililitros (ml)'], ['l', 'litros (l)'], ['paquete', 'paquetes']];
 function addIngRow(n = '', q = '', u = 'ud') {
   const name = el('input', { placeholder: 'Ingrediente (ej. ajo)', value: n });
@@ -431,8 +431,9 @@ $('clearWeek').onclick = async () => {
 async function loadRecipes() {
   recipes = await run(sb.from('recipes').select('id,name,meals,rating,tags,servings,recipe_ingredients(item_id,quantity,items(name,unit))').order('name'));
   tastes = await run(sb.from('tastes').select('*').order('level', { ascending: false }));
-  const its = await run(sb.from('items').select('name,unit').order('name'));
+  const its = await run(sb.from('items').select('name,unit,pack_size').order('name'));
   itemsCache = new Map(its.map(i => [i.name.toLowerCase(), i.unit]));
+  packCache = new Map(its.filter(i => i.pack_size).map(i => [i.name.toLowerCase(), Number(i.pack_size)]));
   $('itemNames').replaceChildren(...its.map(i => el('option', { value: i.name })));
   $('recipeNames').replaceChildren(...recipes.map(r => el('option', { value: r.name })));
   $('recipeList').replaceChildren(...recipes.map(r => {
@@ -582,19 +583,43 @@ $('proposeBtn').onclick = async () => {
   const missing = [...need.values()].map(n => ({ ...n, missing: n.qty - (have.get(n.item_id) || 0) }))
     .filter(n => n.missing > 0 && !inList.has(n.item_id));
   if (!missing.length) return say('¡Ya tenéis todo lo del menú o está en la lista!', true);
-  const items = await run(sb.from('items').select('id,catalog_product_id').in('id', missing.map(m => m.item_id)));
+  const items = await run(sb.from('items').select('id,catalog_product_id,pack_size').in('id', missing.map(m => m.item_id)));
   proposals = await Promise.all(missing.map(async m => {
-    const linked = items.find(i => i.id === m.item_id)?.catalog_product_id;
+    const it = items.find(i => i.id === m.item_id), linked = it?.catalog_product_id;
     let cands = await candidates(m.name), prod = cands[0] || null;
     if (linked) {   // producto elegido en una ocasión anterior: va primero
       const lp = await run(sb.from('catalog_products').select('*').eq('id', linked).maybeSingle());
       if (lp) { cands = [lp, ...cands.filter(c => c.id !== lp.id)]; prod = lp; }
     }
-    const packs = ['ud', 'paquete'].includes(m.unit) ? Math.ceil(m.missing) : 1;
-    return { ...m, cands, prod, packs, est: prod ? prod.price * packs : 0, on: true };
+    const p = { ...m, cands, prod, savedSize: it?.pack_size, savedProd: linked, on: true };
+    repack(p); return p;
   }));
   renderProposal();
 };
+// Unidades por envase según el nombre/envase del catálogo ("Pack-24", "24 uds", "P6", "docena"...)
+function guessPackSize(prod) {
+  if (!prod) return null;
+  const t = `${prod.name} ${prod.packaging || ''}`.toLowerCase();
+  const m = t.match(/(\d+)\s*(?:uds?\b|unidades|huevos)/) || t.match(/pack[\s-]*(\d+)/) || t.match(/\bp(\d+)\b/) || t.match(/\bx\s*(\d+)\b/);
+  if (m) return +m[1];
+  return /media docena/.test(t) ? 6 : /docena/.test(t) ? 12 : null;
+}
+// Cuántas unidades (o kg / l) trae un envase del producto elegido
+function packInfo(p, prod) {
+  if (p.savedSize && p.savedProd === prod.id) return Number(p.savedSize);          // lo que ya corregisteis una vez
+  const f = (prod.unit_format || '').toLowerCase();
+  if ((f === 'kg' || f === 'l') && Number(prod.unit_price) > 0 && FAM[p.unit]) {
+    const c = convertUnit(+(prod.price / prod.unit_price).toFixed(3), f, p.unit);
+    if (c !== null && c > 0) return c;
+  }
+  return guessPackSize(prod) || 1;
+}
+// Envases a comprar = lo que falta / lo que trae cada envase, redondeado hacia arriba
+function repack(p) {
+  if (p.prod) { p.size = packInfo(p, p.prod); p.packs = Math.max(1, Math.ceil(p.missing / p.size - 1e-9)); }
+  else { p.size = 1; p.packs = ['ud', 'paquete'].includes(p.unit) ? Math.ceil(p.missing) : 1; }
+  p.est = p.prod ? +(Number(p.prod.price) * p.packs).toFixed(2) : 0;
+}
 // Busca en el catálogo por el nombre completo y, si no hay nada, por cada palabra larga
 async function candidates(name) {
   for (const w of [name, ...name.split(/\s+/).filter(w => w.length >= 4)]) {
@@ -607,7 +632,10 @@ function renderProposal() {
   $('proposal').classList.remove('hidden');
   $('pList').replaceChildren(...proposals.map(p => {
     const chk = el('input', { type: 'checkbox', checked: p.on, onchange: () => { p.on = chk.checked; renderProposal(); } });
-    const recalc = () => { p.est = p.prod ? p.prod.price * p.packs : 0; renderProposal(); };
+    const recalc = () => { repack(p); renderProposal(); };
+    const size = el('input', { type: 'number', step: 'any', min: '0.001', value: p.size, style: 'width:80px', title: 'Unidades que trae cada envase',
+      onchange: () => { p.size = parseFloat(size.value) || 1; p.packs = Math.max(1, Math.ceil(p.missing / p.size - 1e-9));
+        p.est = p.prod ? +(Number(p.prod.price) * p.packs).toFixed(2) : 0; renderProposal(); } });
     const sel = el('select', { style: 'max-width:100%', onchange: () => { p.prod = p.cands.find(c => c.id === sel.value) || null; recalc(); } },
       el('option', { value: '', textContent: '— Ninguno (mercadillo / otra tienda) —' }),
       ...p.cands.map(c => el('option', { value: c.id, selected: p.prod?.id === c.id, textContent: `${c.name} (${c.packaging || ''}) · ${eur(c.price)}` })));
@@ -617,7 +645,8 @@ function renderProposal() {
     return el('li', { style: 'display:block' },
       el('label', {}, chk, ' ', el('strong', { textContent: `${p.packs}× ${p.name}` }),
         el('span', { className: 'mute', textContent: ` · faltan ${+p.missing.toFixed(2)} ${p.unit} · ${eur(p.est)}` })),
-      el('div', { className: 'row', style: 'margin-top:4px' }, sel, q));
+      el('div', { className: 'row', style: 'margin-top:4px' }, sel, q),
+      p.prod ? el('div', { className: 'row mute', style: 'margin-top:4px' }, 'Cada envase trae', size, p.unit + ' → comprar ' + p.packs + (p.packs === 1 ? ' envase' : ' envases')) : '');
   }));
   const tot = listTotalMerc + proposals.filter(p => p.on && p.prod).reduce((s, p) => s + p.est, 0);
   $('pBar').firstElementChild.style.width = Math.min(100, tot / budget.max * 100) + '%';
@@ -634,7 +663,7 @@ $('pAdd').onclick = async () => {
   if (rows.length) await run(sb.from('shopping_list').insert(rows));
   // recordar el producto elegido para la próxima vez
   await Promise.all(proposals.filter(p => p.on && p.prod).map(p =>
-    run(sb.from('items').update({ catalog_product_id: p.prod.id }).eq('id', p.item_id))));
+    run(sb.from('items').update({ catalog_product_id: p.prod.id, pack_size: p.size }).eq('id', p.item_id))));
   $('proposal').classList.add('hidden'); await loadList(); say(`${rows.length} productos añadidos a la lista.`, true);
 };
 
@@ -859,7 +888,7 @@ function guessItem(items, desc) {
   return best;
 }
 // Cantidad y unidad que se añaden al inventario
-function ticketQty(L, prod, known) {
+function ticketQty(L, prod, known, pack) {
   if (L.kg) { const t = known && FAM[known] ? known : 'kg', c = convertUnit(L.kg, 'kg', t); return c === null ? { q: L.kg, u: 'kg' } : { q: c, u: t }; }
   const f = (prod?.unit_format || '').toLowerCase();
   if (prod && Number(prod.unit_price) > 0 && (f === 'kg' || f === 'l')) {
@@ -868,6 +897,8 @@ function ticketQty(L, prod, known) {
     const c = convertUnit(+(L.n * per).toFixed(3), f, target);
     if (c !== null) return { q: +c.toFixed(3), u: target };
   }
+  const size = pack || guessPackSize(prod);                        // p. ej. 1 envase de 24 huevos = 24 ud
+  if (size > 1 && (!known || known === 'ud')) return { q: +(L.n * size).toFixed(3), u: 'ud' };
   return { q: L.n, u: known || 'ud' };
 }
 
@@ -882,7 +913,7 @@ function buildTicketRow(L, key, cands, itemName) {
   const info = el('div', { className: 'mute' });
   const prodOf = () => cands.find(c => c.id === sel.value) || null;
   const recalc = () => {
-    const prod = prodOf(), d = ticketQty(L, prod, itemsCache.get(name.value.trim().toLowerCase()));
+    const k = name.value.trim().toLowerCase(), prod = prodOf(), d = ticketQty(L, prod, itemsCache.get(k), packCache.get(k));
     qty.value = d.q; unit.value = d.u;
     let txt = `Ticket: ${eur(L.total)}` + (L.kg ? ` (${L.kg} kg a ${eur(L.unit)}/kg)` : L.n > 1 ? ` (${L.n} × ${eur(L.unit)})` : '');
     if (prod) {
@@ -953,6 +984,8 @@ $('tkSave').onclick = async () => {
       itemId = await findOrCreateItem(x.name, x.u);
       await run(sb.from('inventory').insert({ item_id: itemId, quantity: x.q, location: 'despensa', source: 'ticket' }));
       if (x.prod) await run(sb.from('items').update({ catalog_product_id: x.prod.id }).eq('id', itemId));
+      const ratio = x.q / (x.r.L.n || 1);                                   // recordar unidades por envase si lo habéis corregido
+      if (x.u === 'ud' && !x.r.L.kg && Number.isInteger(ratio) && ratio > 1) await run(sb.from('items').update({ pack_size: ratio }).eq('id', itemId));
       await run(sb.from('ticket_aliases').upsert({ description: x.r.key, item_id: itemId, catalog_product_id: x.prod?.id ?? null }));   // la próxima vez se reconoce solo
     }
     await run(sb.from('purchase_lines').insert({ purchase_id: p.id, item_id: itemId, description: x.r.L.desc, quantity: x.r.L.kg ?? x.r.L.n, unit_price: x.r.L.unit, line_total: x.r.L.total }));
