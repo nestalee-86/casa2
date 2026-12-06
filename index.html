@@ -134,8 +134,17 @@
     <div id="t-recipes" class="hidden">
       <div class="card">
         <h2 id="rTitle">Nueva receta</h2>
+        <div class="row" style="margin-bottom:8px">
+          <button type="button" class="btn" id="photoBtn">📷 Leer receta desde foto</button>
+          <input type="file" id="recipePhoto" accept="image/*" hidden>
+          <span class="mute">La foto no se guarda, solo se lee.</span>
+        </div>
+        <div id="rDoubts" class="soon" style="font-size:.9rem;margin-bottom:8px"></div>
         <form id="recipeForm" style="display:grid;gap:8px">
-          <input id="rName" placeholder="Nombre (ej. Lentejas con verduras)" required>
+          <div class="row">
+            <input id="rName" placeholder="Nombre (ej. Lentejas con verduras)" required>
+            <label class="mute">Personas de la receta <input id="rServ" type="number" min="1" max="20" value="2"></label>
+          </div>
           <div class="row">
             <label><input type="checkbox" name="rMeal" value="desayuno"> Desayuno</label>
             <label><input type="checkbox" name="rMeal" value="comida" checked> Comida</label>
@@ -326,8 +335,10 @@ async function loadMenu() {
       value: get(d, m), placeholder: '—',
       onchange: async ev => {
         const v = ev.target.value.trim();
-        const rec = recipes.find(r => r.name.toLowerCase() === v.toLowerCase());
-        await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: v, recipe_id: rec?.id ?? null }, { onConflict: 'day,meal' }));
+        const leftover = /\(sobras\)\s*$/i.test(v);                 // "Fideos (sobras)" = recetas repetidas
+        const base = v.replace(/\s*\(sobras\)\s*$/i, '');
+        const rec = recipes.find(r => r.name.toLowerCase() === base.toLowerCase());
+        await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: v, recipe_id: rec?.id ?? null, leftover: leftover && !!rec }, { onConflict: 'day,meal' }));
       }
     })));
   });
@@ -343,7 +354,7 @@ $('clearWeek').onclick = async () => {
 
 // ---------- RECETAS ----------
 async function loadRecipes() {
-  recipes = await run(sb.from('recipes').select('id,name,meals,rating,tags,recipe_ingredients(item_id,quantity,items(name,unit))').order('name'));
+  recipes = await run(sb.from('recipes').select('id,name,meals,rating,tags,servings,recipe_ingredients(item_id,quantity,items(name,unit))').order('name'));
   tastes = await run(sb.from('tastes').select('*').order('level', { ascending: false }));
   $('recipeNames').replaceChildren(...recipes.map(r => el('option', { value: r.name })));
   $('recipeList').replaceChildren(...recipes.map(r => {
@@ -356,7 +367,7 @@ async function loadRecipes() {
       if (!confirm('¿Borrar "' + r.name + '"?')) return;
       await run(sb.from('recipes').delete().eq('id', r.id)); loadRecipes(); } });
     return el('li', {}, el('div', {}, el('strong', { textContent: r.name }),
-      el('div', { className: 'mute', textContent: (r.meals || []).join(' · ') }),
+      el('div', { className: 'mute', textContent: `${r.servings || 2} personas · ` + (r.meals || []).join(' · ') }),
       el('div', { className: 'mute', textContent: ings })), el('div', { className: 'row' }, rate, edit, del));
   }));
   $('tasteList').replaceChildren(...tastes.map(t => el('li', {},
@@ -375,8 +386,9 @@ $('recipeForm').onsubmit = async e => {
   const lines = $('rIngs').value.split('\n').map(l => l.trim()).filter(Boolean);
   const name = $('rName').value.trim();
   let recId = editingId;
-  if (recId) await run(sb.from('recipes').update({ name, meals }).eq('id', recId));
-  else recId = (await run(sb.from('recipes').insert({ name, meals }).select('id').single())).id;
+  const servings = Math.max(1, parseInt($('rServ').value) || 2);
+  if (recId) await run(sb.from('recipes').update({ name, meals, servings }).eq('id', recId));
+  else recId = (await run(sb.from('recipes').insert({ name, meals, servings }).select('id').single())).id;
   const ings = new Map();
   for (const l of lines) {
     const [n, q, u] = l.split(',').map(s => s.trim());
@@ -386,13 +398,16 @@ $('recipeForm').onsubmit = async e => {
   if (editingId) await run(sb.from('recipe_ingredients').delete().eq('recipe_id', recId));
   if (ings.size) await run(sb.from('recipe_ingredients').insert([...ings.values()]));
   // si la receta editada está en el menú, actualiza el nombre mostrado
-  if (editingId) await run(sb.from('meal_plan').update({ title: name }).eq('recipe_id', recId));
+  if (editingId) {
+    await run(sb.from('meal_plan').update({ title: name }).eq('recipe_id', recId).eq('leftover', false));
+    await run(sb.from('meal_plan').update({ title: name + ' (sobras)' }).eq('recipe_id', recId).eq('leftover', true));
+  }
   stopEdit(); await loadRecipes(); loadMenu();
 };
 let editingId = null;
 function startEdit(r) {
   editingId = r.id;
-  $('rName').value = r.name;
+  $('rName').value = r.name; $('rServ').value = r.servings || 2; $('rDoubts').textContent = '';
   document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = (r.meals || []).includes(c.value); });
   $('rIngs').value = r.recipe_ingredients.map(i => `${i.items.name}, ${i.quantity ?? 1}, ${i.items.unit}`).join('\n');
   $('rTitle').textContent = 'Editando: ' + r.name;
@@ -438,18 +453,29 @@ $('autoFill').onclick = async () => {
   plan.forEach(p => {
     if (p.title || p.recipe_id) filled.add(p.day + '|' + p.meal);
     const r = recipes.find(x => x.id === p.recipe_id);
-    if (r) { used.set(r.id, (used.get(r.id) || 0) + 1); consume(stock, r); }
+    if (r && !p.leftover) { used.set(r.id, (used.get(r.id) || 0) + 1); consume(stock, r); }   // las sobras no gastan ingredientes
   });
-  for (const d of days) for (const m of MEALS) {
-    if (filled.has(iso(d) + '|' + m)) continue;
+  const slots = days.flatMap(d => MEALS.map(m => ({ day: iso(d), meal: m })));
+  const key = s => s.day + '|' + s.meal;
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (filled.has(key(s))) continue;
     let best = null, bs = -Infinity;
-    for (const r of recipes.filter(r => (r.meals || []).includes(m))) {
-      const s = score(r, stock, soon, used, last[m]);
-      if (s > bs) { bs = s; best = r; }
+    for (const r of recipes.filter(r => (r.meals || []).includes(s.meal))) {
+      const sc = score(r, stock, soon, used, last[s.meal]);
+      if (sc > bs) { bs = sc; best = r; }
     }
     if (!best) continue;
-    out.push({ day: iso(d), meal: m, title: best.name, recipe_id: best.id });
-    used.set(best.id, (used.get(best.id) || 0) + 1); last[m] = best.id; consume(stock, best);
+    out.push({ day: s.day, meal: s.meal, title: best.name, recipe_id: best.id, leftover: false });
+    filled.add(key(s)); used.set(best.id, (used.get(best.id) || 0) + 1); last[s.meal] = best.id; consume(stock, best);
+    // Receta para más de 2 personas: las raciones extra se colocan como sobras en los siguientes huecos libres (hasta ~2 días)
+    let extra = Math.max(1, Math.round((best.servings || 2) / 2)) - 1;
+    for (let j = i + 1; j < slots.length && j <= i + 6 && extra > 0; j++) {
+      const t = slots[j];
+      if (filled.has(key(t)) || !(best.meals || []).includes(t.meal)) continue;
+      out.push({ day: t.day, meal: t.meal, title: best.name + ' (sobras)', recipe_id: best.id, leftover: true });
+      filled.add(key(t)); extra--;
+    }
   }
   if (!out.length) return say('No hay huecos que rellenar o no hay recetas válidas (¿hay recetas de desayuno?).');
   await run(sb.from('meal_plan').upsert(out, { onConflict: 'day,meal' }));
@@ -462,7 +488,7 @@ $('proposeBtn').onclick = async () => {
   const plan = await getPlan();
   const need = new Map();
   for (const p of plan) {
-    const r = recipes.find(x => x.id === p.recipe_id); if (!r) continue;
+    const r = recipes.find(x => x.id === p.recipe_id); if (!r || p.leftover) continue;   // las sobras no se compran
     for (const i of r.recipe_ingredients) {
       const c = need.get(i.item_id) || { item_id: i.item_id, name: i.items.name, unit: i.items.unit, qty: 0 };
       c.qty += Number(i.quantity || 1); need.set(i.item_id, c);
@@ -532,6 +558,38 @@ $('pAdd').onclick = async () => {
     run(sb.from('items').update({ catalog_product_id: p.prod.id }).eq('id', p.item_id))));
   $('proposal').classList.add('hidden'); await loadList(); say(`${rows.length} productos añadidos a la lista.`, true);
 };
+
+// ---------- Leer receta desde foto (Edge Function "leer-imagen") ----------
+async function imgToBase64(file, max = 1600) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85).split(',')[1];     // la foto solo viaja para leerse; no se guarda
+}
+$('photoBtn').onclick = () => $('recipePhoto').click();
+$('recipePhoto').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  say('Leyendo la receta… (unos segundos)', true);
+  try {
+    const image = await imgToBase64(f);
+    const { data, error } = await sb.functions.invoke('leer-imagen', { body: { kind: 'receta', image, mime: 'image/jpeg' } });
+    if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+    fillRecipeForm(data.result);
+  } catch (err) { say('No se pudo leer la foto: ' + (err.message || err)); }
+  e.target.value = '';
+};
+function fillRecipeForm(r) {
+  stopEdit();
+  $('rName').value = r.nombre || '';
+  $('rServ').value = r.personas || 2;
+  document.querySelectorAll('input[name=rMeal]').forEach(c => { c.checked = (r.momentos || ['comida', 'cena']).includes(c.value); });
+  $('rIngs').value = (r.ingredientes || []).map(i => `${i.nombre}, ${i.cantidad ?? 1}, ${i.unidad || 'ud'}`).join('\n');
+  $('rDoubts').textContent = (r.dudas || []).length ? '⚠ Revisa: ' + r.dudas.join(' · ') : '';
+  say('Receta leída. Revisa nombre, cantidades y unidades y pulsa "Guardar receta".', true);
+  $('rName').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 
 boot();
 </script>
