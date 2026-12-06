@@ -102,6 +102,11 @@
         <h2>Presupuesto Mercadona</h2>
         <div class="bar" id="budgetBar"><i></i></div>
         <div id="budgetTxt" class="mute"></div>
+        <div class="row" style="margin-top:8px">
+          <label class="mute">Mín € <input id="bMin" type="number" step="0.5" min="0" style="width:75px"></label>
+          <label class="mute">Máx € <input id="bMax" type="number" step="0.5" min="1" style="width:75px"></label>
+          <button class="btn ghost" id="bSave">Guardar presupuesto</button>
+        </div>
       </div>
       <div class="card">
         <h2>Buscar en Mercadona</h2>
@@ -117,7 +122,15 @@
           <button class="btn">Añadir</button>
         </form>
       </div>
-      <div class="card"><h2>Lista</h2><ul id="shopList"></ul></div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between"><h2 style="margin:0">Lista</h2><button class="btn ghost" id="clearList">Vaciar lista</button></div>
+        <ul id="shopList"></ul>
+        <form id="saveListForm" class="row" style="margin-top:10px">
+          <input id="listName" placeholder="Nombre para guardar (ej. Compra semana 1)">
+          <button class="btn">💾 Guardar esta lista</button>
+        </form>
+      </div>
+      <div class="card"><h2>Listas guardadas</h2><ul id="savedList"></ul></div>
     </div>
 
     <!-- MENÚ -->
@@ -199,10 +212,27 @@
     <!-- TICKETS / FOTOS (se construye en el siguiente paso) -->
     <div id="t-tickets" class="hidden">
       <div class="card">
-        <h2>Ticket PDF y fotos</h2>
-        <p class="mute">Siguiente paso: aquí subirás el PDF del ticket de Mercadona (se lee en tu navegador, sin guardarlo) y fotos de caducidades.</p>
-        <input type="file" id="file" accept="application/pdf,image/*" disabled>
+        <h2>Ticket de compra (PDF)</h2>
+        <div class="row">
+          <button type="button" class="btn" id="tkBtn">📄 Subir ticket PDF</button>
+          <input type="file" id="tkFile" accept="application/pdf" hidden>
+        </div>
+        <div class="mute" style="margin-top:6px">El PDF se lee en tu navegador: no se sube ni se guarda, y los datos de la tarjeta no se almacenan.</div>
+        <details style="margin-top:8px"><summary class="mute">¿No se lee el PDF? Pega aquí el texto del ticket</summary>
+          <textarea id="tkPaste" rows="6" placeholder="Abre el PDF, selecciona todo (Ctrl+A), copia y pega aquí"></textarea>
+          <button type="button" class="btn ghost" id="tkPasteGo" style="margin-top:6px">Leer texto</button>
+        </details>
       </div>
+      <div class="card hidden" id="tkCard">
+        <h2>Revisa el ticket</h2>
+        <div id="tkInfo" class="mute" style="margin-bottom:8px"></div>
+        <div id="tkRows"></div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn" id="tkSave">Guardar compra y añadir al inventario</button>
+          <button class="btn ghost" id="tkCancel">Descartar</button>
+        </div>
+      </div>
+      <div class="card"><h2>Compras anteriores</h2><ul id="purchList"></ul></div>
     </div>
 
   </main>
@@ -257,7 +287,8 @@ async function init() {
   $('mStore').replaceChildren(...stores.map(s => el('option', { value: s.id, textContent: s.name })));
   const b = await run(sb.from('settings').select('value').eq('key', 'mercadona_budget').maybeSingle());
   if (b) budget = b.value;
-  await Promise.all([loadInv(), loadList(), loadRecipes()]);
+  $('bMin').value = budget.min; $('bMax').value = budget.max;
+  await Promise.all([loadInv(), loadList(), loadRecipes(), loadSaved(), loadPurchases()]);
   await loadMenu();
 }
 const mercadonaId = () => stores.find(s => s.name === 'Mercadona')?.id;
@@ -704,6 +735,240 @@ $('scanAdd').onclick = async () => {
   await Promise.all([loadInv(), loadRecipes()]);
   say(`${rows.length} productos añadidos al inventario.`, true);
 };
+
+// ---------- Presupuesto y listas guardadas ----------
+$('bSave').onclick = async () => {
+  const min = parseFloat($('bMin').value) || 0, max = parseFloat($('bMax').value);
+  if (!(max > 0) || min > max) return say('Revisa el presupuesto: el mínimo no puede superar al máximo.');
+  await run(sb.from('settings').upsert({ key: 'mercadona_budget', value: { min, max } }));
+  budget = { min, max }; await loadList(); say('Presupuesto guardado.', true);
+};
+$('clearList').onclick = async () => {
+  if (!confirm('¿Vaciar la lista de la compra actual?')) return;
+  await run(sb.from('shopping_list').delete().gte('created_at', '1970-01-01')); loadList();
+};
+async function loadSaved() {
+  const rows = await run(sb.from('saved_lists').select('id,name,created_at,total,saved_list_lines(count)').order('created_at', { ascending: false }));
+  $('savedList').replaceChildren(...(rows.length ? rows.map(r => el('li', {},
+    el('div', {}, el('strong', { textContent: r.name }),
+      el('div', { className: 'mute', textContent: `${new Date(r.created_at).toLocaleDateString('es-ES')} · ${r.saved_list_lines[0]?.count ?? 0} productos · Mercadona ${eur(r.total)}` })),
+    el('div', { className: 'row' },
+      el('button', { className: 'btn', textContent: 'Cargar', onclick: () => loadSavedList(r) }),
+      el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => {
+        if (!confirm('¿Borrar la lista "' + r.name + '"?')) return;
+        await run(sb.from('saved_lists').delete().eq('id', r.id)); loadSaved(); } })))) :
+    [el('li', { className: 'mute', textContent: 'Aún no hay listas guardadas.' })]));
+}
+$('saveListForm').onsubmit = async e => {
+  e.preventDefault();
+  const lines = await run(sb.from('shopping_list').select('*'));
+  if (!lines.length) return say('La lista está vacía.');
+  const total = lines.filter(l => l.store_id === mercadonaId()).reduce((s, l) => s + Number(l.est_price || 0), 0);
+  const name = $('listName').value.trim() || 'Compra ' + new Date().toLocaleDateString('es-ES');
+  const sl = await run(sb.from('saved_lists').insert({ name, total }).select('id').single());
+  await run(sb.from('saved_list_lines').insert(lines.map(l => ({
+    list_id: sl.id, name: l.name, quantity: l.quantity, store_id: l.store_id, item_id: l.item_id,
+    catalog_product_id: l.catalog_product_id, est_price: l.est_price }))));
+  e.target.reset(); await loadSaved();
+  say(total > budget.max ? `Lista guardada, pero Mercadona suma ${eur(total)} y tu máximo es ${eur(budget.max)}.` : 'Lista guardada.', total <= budget.max);
+};
+async function loadSavedList(r) {
+  const lines = await run(sb.from('saved_list_lines').select('*').eq('list_id', r.id));
+  const ids = [...new Set(lines.map(l => l.catalog_product_id).filter(Boolean))];
+  const prices = new Map();
+  if (ids.length) (await run(sb.from('catalog_products').select('id,price').in('id', ids))).forEach(p => prices.set(p.id, Number(p.price)));
+  await run(sb.from('shopping_list').insert(lines.map(l => ({
+    name: l.name, quantity: l.quantity, store_id: l.store_id, item_id: l.item_id, catalog_product_id: l.catalog_product_id,
+    est_price: prices.has(l.catalog_product_id) ? +(prices.get(l.catalog_product_id) * l.quantity).toFixed(2) : l.est_price }))));
+  await loadList(); say(`Lista "${r.name}" añadida con los precios actuales del catálogo.`, true);
+}
+
+// ---------- Tickets de compra (PDF) ----------
+const toNum = s => { const n = parseFloat(String(s ?? '').replace(/\./g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
+const norm = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+
+async function extractPdfLines(file) {                       // el PDF se lee aquí, en el navegador
+  const V = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+  const pdfjs = await import(V + 'pdf.min.mjs');
+  const code = await (await fetch(V + 'pdf.worker.min.mjs')).text();
+  pdfjs.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  const lines = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const tc = await (await pdf.getPage(p)).getTextContent();
+    const rows = new Map();
+    for (const it of tc.items) {
+      if (!it.str.trim()) continue;
+      const y = Math.round(it.transform[5] / 3);
+      if (!rows.has(y)) rows.set(y, []);
+      rows.get(y).push(it);
+    }
+    [...rows.entries()].sort((a, b) => b[0] - a[0]).forEach(([, its]) =>
+      lines.push(its.sort((a, b) => a.transform[4] - b.transform[4]).map(i => i.str.trim()).join(' ').replace(/\s+/g, ' ')));
+  }
+  return lines;
+}
+
+function parseTicket(lines) {
+  const text = lines.join('\n');
+  const d = text.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  const start = lines.findIndex(l => /Cnt\.?\s+Descripci/i.test(l));
+  let end = lines.findIndex((l, i) => i > start && /^TOTAL\s*\(€\)/i.test(l));
+  if (end < 0) end = lines.length;
+  const body = lines.slice(start + 1, end), out = [];
+  for (let i = 0; i < body.length; i++) {
+    let m, it = null;
+    if ((m = body[i].match(/^(\d+)\s+(.+?)\s+(\d+,\d{2})\s+(\d+,\d{2})$/))) it = { n: +m[1], desc: m[2], unit: toNum(m[3]), total: toNum(m[4]) };
+    else if ((m = body[i].match(/^(\d+)\s+(.+?)\s+(\d+,\d{2})$/))) it = { n: +m[1], desc: m[2], unit: +(toNum(m[3]) / +m[1]).toFixed(2), total: toNum(m[3]) };
+    else if ((m = body[i].match(/^(\d+)\s+(\D.+)$/)) && /kg/i.test(body[i + 1] || '')) it = { n: +m[1], desc: m[2], unit: null, total: null };
+    if (!it) continue;
+    const w = (body[i + 1] || '').match(/([\d,]+)\s*kg\s+([\d,]+)\s*€\/kg(?:\s+([\d,]+))?/i);   // productos a peso
+    if (w) { it.kg = toNum(w[1]); it.unit = toNum(w[2]); if (w[3]) it.total = toNum(w[3]); i++; }
+    if (it.total !== null) out.push(it);
+  }
+  return {
+    day: d ? `${d[3]}-${d[2]}-${d[1]}` : iso(new Date()),
+    ref: (text.match(/FACTURA SIMPLIFICADA:\s*([\d-]+)/i) || [])[1] || null,
+    total: toNum((text.match(/TOTAL\s*\(€\)\s*([\d.,]+)/i) || [])[1]),
+    store: /MERCADONA/i.test(text) ? 'Mercadona' : null,
+    lines: out,
+  };
+}
+
+// Productos del catálogo parecidos a la descripción del ticket (palabras + coincidencia de precio)
+async function ticketCandidates(desc, price) {
+  const toks = [...new Set(norm(desc).split(/[^a-z0-9]+/).filter(t => t.length >= 4 && !/^p\d+$/.test(t)))];
+  const found = new Map();
+  for (const t of [...toks].sort((a, b) => b.length - a.length).slice(0, 3)) {
+    const c = await run(sb.from('catalog_products').select('*').ilike('name', `%${esc(t.slice(0, 5))}%`).limit(60));
+    c.forEach(p => found.set(p.id, p));
+  }
+  const score = p => toks.filter(t => norm(p.name).includes(t.slice(0, Math.max(4, t.length - 2)))).length
+    + (price != null && Math.abs(Number(p.price) - price) < 0.006 ? 3 : 0);
+  return [...found.values()].map(p => ({ p, s: score(p) })).filter(x => x.s > 0)
+    .sort((a, b) => b.s - a.s || a.p.name.length - b.p.name.length).slice(0, 8).map(x => x.p);
+}
+// ¿Cuál de vuestros productos de casa encaja con este texto del ticket?
+function guessItem(items, desc) {
+  const dt = norm(desc).split(/[^a-z0-9]+/).filter(Boolean);
+  let best = null;
+  for (const it of items) {
+    const toks = norm(it.name).split(/[^a-z0-9]+/).filter(t => t.length >= 3);
+    if (toks.length && toks.every(t => dt.some(d => d.startsWith(t.slice(0, Math.max(3, t.length - 1))))) && (!best || it.name.length > best.name.length)) best = it;
+  }
+  return best;
+}
+// Cantidad y unidad que se añaden al inventario
+function ticketQty(L, prod, known) {
+  if (L.kg) { const t = known && FAM[known] ? known : 'kg', c = convertUnit(L.kg, 'kg', t); return c === null ? { q: L.kg, u: 'kg' } : { q: c, u: t }; }
+  const f = (prod?.unit_format || '').toLowerCase();
+  if (prod && Number(prod.unit_price) > 0 && (f === 'kg' || f === 'l')) {
+    const per = +(Number(prod.price) / Number(prod.unit_price)).toFixed(3);        // kg o l por envase
+    const target = known && FAM[known] ? known : f;
+    const c = convertUnit(+(L.n * per).toFixed(3), f, target);
+    if (c !== null) return { q: +c.toFixed(3), u: target };
+  }
+  return { q: L.n, u: known || 'ud' };
+}
+
+let tk = null;
+function buildTicketRow(L, key, cands, itemName) {
+  const chk = el('input', { type: 'checkbox', checked: L.total > 0 });
+  const name = el('input', { value: itemName, placeholder: 'Producto de casa' }); name.setAttribute('list', 'itemNames');
+  const qty = el('input', { type: 'number', step: 'any', min: '0' });
+  const unit = el('select', {}, ...UNITS.map(([v, l]) => el('option', { value: v, textContent: l })));
+  const sel = el('select', { style: 'max-width:100%' }, el('option', { value: '', textContent: '— Sin producto del catálogo —' }),
+    ...cands.map(c => el('option', { value: c.id, textContent: `${c.name} (${c.packaging || ''}) · ${eur(c.price)}` })));
+  const info = el('div', { className: 'mute' });
+  const prodOf = () => cands.find(c => c.id === sel.value) || null;
+  const recalc = () => {
+    const prod = prodOf(), d = ticketQty(L, prod, itemsCache.get(name.value.trim().toLowerCase()));
+    qty.value = d.q; unit.value = d.u;
+    let txt = `Ticket: ${eur(L.total)}` + (L.kg ? ` (${L.kg} kg a ${eur(L.unit)}/kg)` : L.n > 1 ? ` (${L.n} × ${eur(L.unit)})` : '');
+    if (prod) {
+      const ref = L.kg ? Number(prod.unit_price) : Number(prod.price), diff = L.unit - ref;
+      txt += ` · catálogo hoy ${eur(ref)}` + (Math.abs(diff) >= 0.005 ? ` (${diff > 0 ? 'pagaste +' : 'ahora +'}${eur(Math.abs(diff))})` : ' (igual)');
+    }
+    info.textContent = txt;
+  };
+  sel.onchange = recalc; name.onchange = recalc;
+  const row = el('div', { style: 'border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:8px;display:grid;gap:6px' },
+    el('div', { className: 'row' }, chk, el('strong', { textContent: L.desc })),
+    el('div', { className: 'row' }, name, qty, unit), sel, info);
+  $('tkRows').append(row);
+  if (cands[0]) sel.value = cands[0].id;
+  recalc();
+  return { L, key, chk, name, qty, unit, sel, prodOf };
+}
+
+async function startTicket(lines) {
+  const meta = parseTicket(lines);
+  if (!meta.lines.length) return say('No he encontrado líneas de producto en ese ticket. Prueba a pegar el texto.');
+  const [items, al] = await Promise.all([run(sb.from('items').select('id,name,unit')), run(sb.from('ticket_aliases').select('*'))]);
+  const aliases = new Map(al.map(a => [a.description, a]));
+  $('tkRows').replaceChildren();
+  const prepared = await Promise.all(meta.lines.map(async L => {
+    const key = L.desc.toUpperCase().replace(/\s+/g, ' ');
+    const a = aliases.get(key);
+    let cands = await ticketCandidates(L.desc, L.unit);
+    if (a?.catalog_product_id) {
+      const p = await run(sb.from('catalog_products').select('*').eq('id', a.catalog_product_id).maybeSingle());
+      if (p) cands = [p, ...cands.filter(c => c.id !== p.id)];
+    }
+    const known = a ? items.find(i => i.id === a.item_id) : guessItem(items, L.desc);
+    const pretty = L.desc.toLowerCase().replace(/^./, c => c.toUpperCase());
+    return { L, key, cands, itemName: known?.name || pretty };
+  }));
+  tk = { meta, rows: prepared.map(p => buildTicketRow(p.L, p.key, p.cands, p.itemName)) };
+  const sum = +meta.lines.reduce((s, l) => s + l.total, 0).toFixed(2);
+  $('tkInfo').textContent = `${meta.day} · total ${eur(meta.total)} · ${meta.lines.length} líneas` +
+    (meta.total != null && Math.abs(sum - meta.total) > 0.01 ? ` · ⚠ las líneas suman ${eur(sum)}: puede faltar alguna` : '');
+  $('tkCard').classList.remove('hidden'); say('Ticket leído. Revisa cada línea y pulsa Guardar.', true);
+}
+$('tkBtn').onclick = () => $('tkFile').click();
+$('tkFile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  say('Leyendo el ticket…', true);
+  try { await startTicket(await extractPdfLines(f)); }
+  catch (err) { say('No se pudo leer el PDF (' + (err.message || err) + '). Prueba a pegar el texto del ticket.'); }
+  e.target.value = '';
+};
+$('tkPasteGo').onclick = () => startTicket($('tkPaste').value.split('\n').map(l => l.trim()).filter(Boolean));
+$('tkCancel').onclick = () => { tk = null; $('tkRows').replaceChildren(); $('tkCard').classList.add('hidden'); };
+$('tkSave').onclick = async () => {
+  if (!tk) return;
+  const rows = tk.rows.map(r => ({ r, on: r.chk.checked, name: r.name.value.trim(), q: parseFloat(r.qty.value), u: r.unit.value, prod: r.prodOf() }));
+  const bad = rows.find(x => x.on && (!x.name || !(x.q > 0) || (itemsCache.has(x.name.toLowerCase()) && itemsCache.get(x.name.toLowerCase()) !== x.u)));
+  if (bad) return say(!bad.name || !(bad.q > 0) ? `Revisa nombre y cantidad de "${bad.r.L.desc}".` :
+    `"${bad.name}" ya existe medido en ${itemsCache.get(bad.name.toLowerCase())}. Elige esa unidad.`);
+  if (tk.meta.ref) {
+    const dup = await run(sb.from('purchases').select('id').eq('ticket_ref', tk.meta.ref).maybeSingle());
+    if (dup) return say('Este ticket ya se importó antes.');
+  }
+  const store = stores.find(s => s.name === (tk.meta.store || 'Mercadona'));
+  const p = await run(sb.from('purchases').insert({ store_id: store?.id ?? null, purchased_on: tk.meta.day, total: tk.meta.total, source: 'pdf', ticket_ref: tk.meta.ref }).select('id').single());
+  for (const x of rows) {
+    let itemId = null;
+    if (x.on) {
+      itemId = await findOrCreateItem(x.name, x.u);
+      await run(sb.from('inventory').insert({ item_id: itemId, quantity: x.q, location: 'despensa', source: 'ticket' }));
+      if (x.prod) await run(sb.from('items').update({ catalog_product_id: x.prod.id }).eq('id', itemId));
+      await run(sb.from('ticket_aliases').upsert({ description: x.r.key, item_id: itemId, catalog_product_id: x.prod?.id ?? null }));   // la próxima vez se reconoce solo
+    }
+    await run(sb.from('purchase_lines').insert({ purchase_id: p.id, item_id: itemId, description: x.r.L.desc, quantity: x.r.L.kg ?? x.r.L.n, unit_price: x.r.L.unit, line_total: x.r.L.total }));
+  }
+  const n = rows.filter(x => x.on).length;
+  tk = null; $('tkRows').replaceChildren(); $('tkCard').classList.add('hidden');
+  await Promise.all([loadInv(), loadRecipes(), loadPurchases()]);
+  say(`Compra guardada: ${n} productos añadidos al inventario.`, true);
+};
+async function loadPurchases() {
+  const rows = await run(sb.from('purchases').select('id,purchased_on,total,stores(name),purchase_lines(count)').order('purchased_on', { ascending: false }).limit(20));
+  $('purchList').replaceChildren(...(rows.length ? rows.map(r => el('li', {},
+    el('div', {}, el('strong', { textContent: `${new Date(r.purchased_on).toLocaleDateString('es-ES')} · ${r.stores?.name || ''}` }),
+      el('div', { className: 'mute', textContent: `${r.purchase_lines[0]?.count ?? 0} líneas` })),
+    el('strong', { textContent: eur(r.total) }))) : [el('li', { className: 'mute', textContent: 'Aún no hay compras guardadas.' })]));
+}
 
 setIngredients([]);
 boot();
