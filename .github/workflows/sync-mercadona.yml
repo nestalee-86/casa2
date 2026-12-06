@@ -1,0 +1,28 @@
+name: Sincronizar catálogo Mercadona
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'        # lunes 05:17 UTC (una vez por semana)
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: 'Prueba: solo descargar, sin escribir en Supabase'
+        type: boolean
+        default: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Ejecutar sincronización
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          MERCADONA_WH: ${{ vars.MERCADONA_WH || 'mad1' }}
+          DRY: ${{ inputs.dry && '1' || '0' }}
+        run: node scripts/sync-mercadona.mjs
