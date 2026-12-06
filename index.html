@@ -31,7 +31,10 @@
   .bar > i { display:block; height:100%; background:var(--acc); }
   .bar.low > i { background:#d9a441; } .bar.over > i { background:var(--warn); }
   .hidden { display:none; }
-  .grid { display:grid; grid-template-columns:70px 1fr 1fr; gap:6px; align-items:center; }
+  .grid { display:grid; grid-template-columns:48px repeat(3, minmax(0,1fr)); gap:6px; align-items:center; font-size:.9rem; }
+  .grid input { width:100%; padding:6px; }
+  textarea { font:inherit; width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; }
+  #msg.ok { color:var(--acc); }
   #login { max-width:340px; margin:80px auto; }
   #msg { padding:8px 16px; color:var(--warn); }
 </style>
@@ -55,6 +58,8 @@
     <button data-t="inv" class="on">Inventario</button>
     <button data-t="list">Compra</button>
     <button data-t="menu">Menú semanal</button>
+    <button data-t="recipes">Recetas</button>
+    <button data-t="tastes">Gustos</button>
     <button data-t="tickets">Tickets / fotos</button>
   </nav>
   <div id="msg"></div>
@@ -104,8 +109,61 @@
     <div id="t-menu" class="hidden">
       <div class="card">
         <h2>Esta semana</h2>
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn" id="autoFill">✨ Rellenar huecos por mí</button>
+          <button class="btn" id="proposeBtn">🛒 Proponer compra del menú</button>
+          <button class="btn ghost" id="clearWeek">Vaciar semana</button>
+        </div>
+        <div class="mute" style="margin-bottom:8px">Escribe un nombre de receta (autocompleta) o texto libre. "Rellenar" solo toca los huecos vacíos.</div>
         <div class="grid" id="menuGrid"></div>
+        <datalist id="recipeNames"></datalist>
       </div>
+      <div class="card hidden" id="proposal">
+        <h2>Compra propuesta para el menú</h2>
+        <div class="bar" id="pBar"><i></i></div>
+        <div id="pTxt" class="mute"></div>
+        <ul id="pList"></ul>
+        <div class="row" style="margin-top:10px">
+          <button class="btn" id="pAdd">Añadir seleccionados a la lista</button>
+          <button class="btn ghost" id="pCancel">Cancelar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- RECETAS -->
+    <div id="t-recipes" class="hidden">
+      <div class="card">
+        <h2>Nueva receta</h2>
+        <form id="recipeForm" style="display:grid;gap:8px">
+          <input id="rName" placeholder="Nombre (ej. Lentejas con verduras)" required>
+          <div class="row">
+            <label><input type="checkbox" name="rMeal" value="desayuno"> Desayuno</label>
+            <label><input type="checkbox" name="rMeal" value="comida" checked> Comida</label>
+            <label><input type="checkbox" name="rMeal" value="cena" checked> Cena</label>
+          </div>
+          <textarea id="rIngs" rows="5" placeholder="Un ingrediente por línea: nombre, cantidad, unidad&#10;lentejas, 0.25, kg&#10;zanahoria, 2, ud&#10;cebolla, 1, ud"></textarea>
+          <button class="btn">Guardar receta</button>
+        </form>
+        <div class="mute">Para 2 personas. La cantidad va en la misma unidad que uses en el inventario.</div>
+      </div>
+      <div class="card"><h2>Mis recetas</h2><ul id="recipeList"></ul></div>
+    </div>
+
+    <!-- GUSTOS -->
+    <div id="t-tastes" class="hidden">
+      <div class="card">
+        <h2>Lo que os gusta y lo que no</h2>
+        <form id="tasteForm" class="row">
+          <input id="tName" placeholder="Ingrediente o palabra (ej. pollo, brócoli)" required>
+          <select id="tLevel">
+            <option value="2">Nos encanta</option><option value="1">Nos gusta</option>
+            <option value="-1">Mejor poco</option><option value="-2">Nunca</option>
+          </select>
+          <button class="btn">Añadir</button>
+        </form>
+        <div class="mute">Se busca la palabra en el nombre de la receta y en sus ingredientes. "Nunca" excluye la receta del relleno automático.</div>
+      </div>
+      <div class="card"><ul id="tasteList"></ul></div>
     </div>
 
     <!-- TICKETS / FOTOS (se construye en el siguiente paso) -->
@@ -132,7 +190,8 @@ const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = id => document.getElementById(id);
 let stores = [], budget = { min: 20, max: 25 };
 
-const say = t => { $('msg').textContent = t || ''; };
+const say = (t, ok = false) => { $('msg').textContent = t || ''; $('msg').className = ok ? 'ok' : ''; };
+const esc = s => s.replace(/[\\%_]/g, '\\$&');   // para ilike con texto del usuario
 const eur = n => Number(n || 0).toFixed(2).replace('.', ',') + ' €';
 // Crear elementos con textContent (evita inyectar HTML)
 function el(tag, props = {}, ...kids) {
@@ -162,7 +221,7 @@ $('logout').onclick = async () => { await sb.auth.signOut(); boot(); };
 $('tabs').onclick = e => {
   const t = e.target.dataset.t; if (!t) return;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b === e.target));
-  ['inv', 'list', 'menu', 'tickets'].forEach(x => $('t-' + x).classList.toggle('hidden', x !== t));
+  ['inv', 'list', 'menu', 'recipes', 'tastes', 'tickets'].forEach(x => $('t-' + x).classList.toggle('hidden', x !== t));
 };
 
 async function init() {
@@ -170,9 +229,11 @@ async function init() {
   $('mStore').replaceChildren(...stores.map(s => el('option', { value: s.id, textContent: s.name })));
   const b = await run(sb.from('settings').select('value').eq('key', 'mercadona_budget').maybeSingle());
   if (b) budget = b.value;
-  await Promise.all([loadInv(), loadList(), loadMenu()]);
+  await Promise.all([loadInv(), loadList(), loadRecipes()]);
+  await loadMenu();
 }
 const mercadonaId = () => stores.find(s => s.name === 'Mercadona')?.id;
+const mercadilloId = () => stores.find(s => s.name === 'Mercadillo')?.id;
 
 // ---------- INVENTARIO ----------
 async function loadInv() {
@@ -197,7 +258,7 @@ async function change(r, d) {
 $('invForm').onsubmit = async e => {
   e.preventDefault();
   const name = $('iName').value.trim();
-  let item = await run(sb.from('items').select('id').ilike('name', name).maybeSingle());
+  let item = await run(sb.from('items').select('id').ilike('name', esc(name)).maybeSingle());
   if (!item) item = await run(sb.from('items').insert({ name, unit: $('iUnit').value }).select('id').single());
   await run(sb.from('inventory').insert({
     item_id: item.id, quantity: +$('iQty').value, location: $('iLoc').value, expires_on: $('iExp').value || null
@@ -246,22 +307,185 @@ function weekDays() {
   return [...Array(7)].map((_, i) => { const x = new Date(d); x.setDate(d.getDate() + i); return x; });
 }
 const iso = d => d.toLocaleDateString('sv');   // YYYY-MM-DD en hora local
+const MEALS = ['desayuno', 'comida', 'cena'];
+let recipes = [], tastes = [];
+const weekRange = () => { const d = weekDays(); return [iso(d[0]), iso(d[6])]; };
+const getPlan = () => { const [a, b] = weekRange(); return run(sb.from('meal_plan').select('*').gte('day', a).lte('day', b)); };
+
 async function loadMenu() {
   const days = weekDays();
-  const rows = await run(sb.from('meal_plan').select('*').gte('day', iso(days[0])).lte('day', iso(days[6])));
+  const rows = await getPlan();
   const get = (d, m) => rows.find(r => r.day === iso(d) && r.meal === m)?.title || '';
-  const cells = [el('b'), el('b', { textContent: 'Comida' }), el('b', { textContent: 'Cena' })];
+  const cells = [el('b'), ...MEALS.map(m => el('b', { textContent: m[0].toUpperCase() + m.slice(1) }))];
   days.forEach(d => {
     cells.push(el('span', { textContent: d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }) }));
-    ['comida', 'cena'].forEach(m => cells.push(el('input', {
+    MEALS.forEach(m => cells.push(el('input', {
       value: get(d, m), placeholder: '—',
       onchange: async ev => {
-        await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: ev.target.value }, { onConflict: 'day,meal' }));
+        const v = ev.target.value.trim();
+        const rec = recipes.find(r => r.name.toLowerCase() === v.toLowerCase());
+        await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: v, recipe_id: rec?.id ?? null }, { onConflict: 'day,meal' }));
       }
     })));
   });
+  cells.filter(c => c.tagName === 'INPUT').forEach(i => i.setAttribute('list', 'recipeNames'));
   $('menuGrid').replaceChildren(...cells);
 }
+$('clearWeek').onclick = async () => {
+  if (!confirm('¿Vaciar todo el menú de esta semana?')) return;
+  const [a, b] = weekRange();
+  await run(sb.from('meal_plan').delete().gte('day', a).lte('day', b));
+  loadMenu();
+};
+
+// ---------- RECETAS ----------
+async function loadRecipes() {
+  recipes = await run(sb.from('recipes').select('id,name,meals,rating,tags,recipe_ingredients(item_id,quantity,items(name,unit))').order('name'));
+  tastes = await run(sb.from('tastes').select('*').order('level', { ascending: false }));
+  $('recipeNames').replaceChildren(...recipes.map(r => el('option', { value: r.name })));
+  $('recipeList').replaceChildren(...recipes.map(r => {
+    const ings = r.recipe_ingredients.map(i => `${i.quantity ?? ''} ${i.items.unit} ${i.items.name}`.trim()).join(', ');
+    const rate = el('select', { onchange: async () => { await run(sb.from('recipes').update({ rating: +rate.value || null }).eq('id', r.id)); loadRecipes(); } },
+      el('option', { value: '', textContent: '★ ?' }),
+      ...[1, 2, 3, 4, 5].map(n => el('option', { value: n, textContent: '★'.repeat(n), selected: r.rating === n })));
+    const del = el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => {
+      if (!confirm('¿Borrar "' + r.name + '"?')) return;
+      await run(sb.from('recipes').delete().eq('id', r.id)); loadRecipes(); } });
+    return el('li', {}, el('div', {}, el('strong', { textContent: r.name }),
+      el('div', { className: 'mute', textContent: (r.meals || []).join(' · ') }),
+      el('div', { className: 'mute', textContent: ings })), el('div', { className: 'row' }, rate, del));
+  }));
+  $('tasteList').replaceChildren(...tastes.map(t => el('li', {},
+    el('span', { textContent: ({ 2: '😍 ', 1: '🙂 ', '-1': '😕 ', '-2': '🚫 ' })[t.level] + t.name }),
+    el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => { await run(sb.from('tastes').delete().eq('id', t.id)); loadRecipes(); } }))));
+}
+async function findOrCreateItem(name, unit) {
+  let it = await run(sb.from('items').select('id').ilike('name', esc(name)).maybeSingle());
+  if (!it) it = await run(sb.from('items').insert({ name, unit }).select('id').single());
+  return it.id;
+}
+$('recipeForm').onsubmit = async e => {
+  e.preventDefault();
+  const meals = [...document.querySelectorAll('input[name=rMeal]:checked')].map(c => c.value);
+  if (!meals.length) return say('Elige al menos un momento del día.');
+  const lines = $('rIngs').value.split('\n').map(l => l.trim()).filter(Boolean);
+  const rec = await run(sb.from('recipes').insert({ name: $('rName').value.trim(), meals }).select('id').single());
+  const ings = new Map();
+  for (const l of lines) {
+    const [n, q, u] = l.split(',').map(s => s.trim());
+    const id = await findOrCreateItem(n, u || 'ud');
+    ings.set(id, { recipe_id: rec.id, item_id: id, quantity: parseFloat((q || '1').replace(',', '.')) || 1 });
+  }
+  if (ings.size) await run(sb.from('recipe_ingredients').insert([...ings.values()]));
+  e.target.reset(); loadRecipes();
+};
+$('tasteForm').onsubmit = async e => {
+  e.preventDefault();
+  await run(sb.from('tastes').insert({ name: $('tName').value.trim(), level: +$('tLevel').value }));
+  e.target.reset(); loadRecipes();
+};
+
+// ---------- PLANIFICADOR: rellenar huecos según gustos + inventario ----------
+function consume(stock, r) {
+  r.recipe_ingredients.forEach(i => stock.set(i.item_id, Math.max(0, (stock.get(i.item_id) || 0) - Number(i.quantity || 0))));
+}
+function score(r, stock, soon, used, last) {
+  const text = (r.name + ' ' + (r.tags || []).join(' ') + ' ' + r.recipe_ingredients.map(i => i.items.name).join(' ')).toLowerCase();
+  let taste = 0;
+  for (const t of tastes) if (text.includes(t.name.toLowerCase())) { if (t.level <= -2) return -Infinity; taste += t.level; }
+  const ings = r.recipe_ingredients;
+  const have = ings.filter(i => (stock.get(i.item_id) || 0) > 0 && (stock.get(i.item_id) || 0) >= Number(i.quantity || 0)).length;
+  const cover = ings.length ? have / ings.length : 0;            // % de ingredientes que ya tenéis
+  const expiring = ings.filter(i => soon.has(i.item_id) && (stock.get(i.item_id) || 0) > 0).length;
+  return taste * 2 + cover * 4 + expiring * 1.5 + ((r.rating || 3) - 3)
+    - (used.get(r.id) || 0) * 3 - (last === r.id ? 5 : 0) + Math.random() * 0.5;
+}
+$('autoFill').onclick = async () => {
+  if (!recipes.length) return say('Primero añade recetas en la pestaña Recetas.');
+  const days = weekDays(), plan = await getPlan();
+  const st = await run(sb.from('stock').select('item_id,quantity,next_expiry'));
+  const stock = new Map(st.map(s => [s.item_id, Number(s.quantity)]));
+  const soon = new Set(st.filter(s => s.quantity > 0 && s.next_expiry && (new Date(s.next_expiry) - Date.now()) / 864e5 <= 5).map(s => s.item_id));
+  const used = new Map(), last = {}, filled = new Set(), out = [];
+  plan.forEach(p => {
+    if (p.title || p.recipe_id) filled.add(p.day + '|' + p.meal);
+    const r = recipes.find(x => x.id === p.recipe_id);
+    if (r) { used.set(r.id, (used.get(r.id) || 0) + 1); consume(stock, r); }
+  });
+  for (const d of days) for (const m of MEALS) {
+    if (filled.has(iso(d) + '|' + m)) continue;
+    let best = null, bs = -Infinity;
+    for (const r of recipes.filter(r => (r.meals || []).includes(m))) {
+      const s = score(r, stock, soon, used, last[m]);
+      if (s > bs) { bs = s; best = r; }
+    }
+    if (!best) continue;
+    out.push({ day: iso(d), meal: m, title: best.name, recipe_id: best.id });
+    used.set(best.id, (used.get(best.id) || 0) + 1); last[m] = best.id; consume(stock, best);
+  }
+  if (!out.length) return say('No hay huecos que rellenar o no hay recetas válidas (¿hay recetas de desayuno?).');
+  await run(sb.from('meal_plan').upsert(out, { onConflict: 'day,meal' }));
+  await loadMenu(); say(`Rellenados ${out.length} huecos. Pulsa "Proponer compra" para ver qué falta.`, true);
+};
+
+// ---------- Compra propuesta a partir del menú ----------
+let proposals = [], listTotalMerc = 0;
+$('proposeBtn').onclick = async () => {
+  const plan = await getPlan();
+  const need = new Map();
+  for (const p of plan) {
+    const r = recipes.find(x => x.id === p.recipe_id); if (!r) continue;
+    for (const i of r.recipe_ingredients) {
+      const c = need.get(i.item_id) || { item_id: i.item_id, name: i.items.name, unit: i.items.unit, qty: 0 };
+      c.qty += Number(i.quantity || 1); need.set(i.item_id, c);
+    }
+  }
+  if (!need.size) return say('El menú no tiene recetas con ingredientes todavía.');
+  const st = await run(sb.from('stock').select('item_id,quantity'));
+  const have = new Map(st.map(s => [s.item_id, Number(s.quantity)]));
+  const list = await run(sb.from('shopping_list').select('item_id,name,done,est_price,store_id'));
+  const inList = new Set(list.filter(r => !r.done && r.item_id).map(r => r.item_id));
+  listTotalMerc = list.filter(r => r.store_id === mercadonaId()).reduce((s, r) => s + Number(r.est_price || 0), 0);
+  const missing = [...need.values()].map(n => ({ ...n, missing: n.qty - (have.get(n.item_id) || 0) }))
+    .filter(n => n.missing > 0 && !inList.has(n.item_id));
+  if (!missing.length) return say('¡Ya tenéis todo lo del menú o está en la lista!', true);
+  const items = await run(sb.from('items').select('id,catalog_product_id').in('id', missing.map(m => m.item_id)));
+  proposals = await Promise.all(missing.map(async m => {
+    const linked = items.find(i => i.id === m.item_id)?.catalog_product_id;
+    let prod = null;
+    if (linked) prod = await run(sb.from('catalog_products').select('*').eq('id', linked).maybeSingle());
+    else {
+      const c = await run(sb.from('catalog_products').select('*').ilike('name', `%${esc(m.name)}%`).limit(10));
+      prod = c.sort((a, b) => a.name.length - b.name.length)[0] || null;   // el nombre más corto suele ser el genérico
+    }
+    const packs = ['ud', 'paquete'].includes(m.unit) ? Math.ceil(m.missing) : 1;
+    return { ...m, prod, packs, est: prod ? prod.price * packs : 0, on: true };
+  }));
+  renderProposal();
+};
+function renderProposal() {
+  $('proposal').classList.remove('hidden');
+  $('pList').replaceChildren(...proposals.map(p => {
+    const chk = el('input', { type: 'checkbox', checked: p.on, onchange: () => { p.on = chk.checked; renderProposal(); } });
+    const sub = p.prod ? `${p.prod.name} (${p.prod.packaging || ''}) · ${eur(p.est)}` : 'No está en el catálogo → mercadillo / otra tienda';
+    return el('li', {}, el('label', {}, chk, ' ', el('strong', { textContent: `${p.packs}× ${p.name}` }),
+      el('div', { className: 'mute', textContent: `faltan ${+p.missing.toFixed(2)} ${p.unit} · ${sub}` })));
+  }));
+  const tot = listTotalMerc + proposals.filter(p => p.on && p.prod).reduce((s, p) => s + p.est, 0);
+  $('pBar').firstElementChild.style.width = Math.min(100, tot / budget.max * 100) + '%';
+  $('pBar').className = 'bar' + (tot > budget.max ? ' over' : tot < budget.min ? ' low' : '');
+  $('pTxt').textContent = `Mercadona con esto: ${eur(tot)} (objetivo ${budget.min}–${budget.max} €)` +
+    (tot > budget.max ? ' · te pasas: desmarca algo' : '');
+}
+$('pCancel').onclick = () => $('proposal').classList.add('hidden');
+$('pAdd').onclick = async () => {
+  const rows = proposals.filter(p => p.on).map(p => ({
+    name: p.prod?.name || p.name, quantity: p.packs, item_id: p.item_id,
+    catalog_product_id: p.prod?.id ?? null, store_id: p.prod ? mercadonaId() : mercadilloId(), est_price: p.est
+  }));
+  if (rows.length) await run(sb.from('shopping_list').insert(rows));
+  $('proposal').classList.add('hidden'); await loadList(); say(`${rows.length} productos añadidos a la lista.`, true);
+};
 
 boot();
 </script>
