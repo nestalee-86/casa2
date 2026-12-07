@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#2f7d5b"/>
+  <!-- plato -->
+  <circle cx="256" cy="256" r="178" fill="#fff"/>
+  <circle cx="256" cy="256" r="136" fill="none" stroke="#cfe6da" stroke-width="12"/>
+  <!-- tenedor -->
+  <g fill="#2f7d5b">
+    <rect x="124" y="168" width="13" height="62" rx="6.5"/><rect x="146" y="168" width="13" height="62" rx="6.5"/><rect x="168" y="168" width="13" height="62" rx="6.5"/>
+    <path d="M124 214h57v10a28.5 28.5 0 0 1-57 0z"/>
+    <rect x="146" y="240" width="13" height="108" rx="6.5"/>
+  </g>
+  <!-- cuchillo -->
+  <path d="M376 168c30 24 36 80 10 120h-10z" fill="#2f7d5b"/>
+  <rect x="368" y="278" width="15" height="70" rx="7.5" fill="#2f7d5b"/>
+  <!-- hoja -->
+  <path d="M268 200c-44 8-66 44-58 90 46-4 76-30 78-70-4-10-10-16-20-20z" fill="#e8a33d"/>
+  <path d="M214 288c18-36 38-58 64-76" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+</svg>
