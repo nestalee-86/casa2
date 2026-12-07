@@ -619,7 +619,6 @@ $('dedupBtn').onclick = async () => {
 };
 
 // ---------- LISTA DEL MERCADILLO (sin ticket: precio a mano y al inventario) ----------
-$('mkUnit').replaceChildren(...UNIT_OPTS());
 $('mkName').oninput = () => { const k = itemsCache.get($('mkName').value.trim().toLowerCase()); if (k) $('mkUnit').value = k; };
 $('mkForm').onsubmit = async e => {
   e.preventDefault();
@@ -1620,6 +1619,7 @@ $('menuAiAdd').onclick = async () => {
   } finally { $('menuAiAdd').disabled = false; }
 };
 
+$('mkUnit').replaceChildren(...UNIT_OPTS());   // aquí ya existe UNITS
 setIngredients([]);
 boot();
 </script>
