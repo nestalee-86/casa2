@@ -35,6 +35,8 @@
   .bar > i { display:block; height:100%; background:var(--acc); }
   .bar.low > i { background:#d9a441; } .bar.over > i { background:var(--warn); }
   .hidden { display:none; }
+  details.card > summary { cursor:pointer; padding:2px 0; }
+  details.card[open] > summary { margin-bottom:10px; }
   .grid { display:grid; grid-template-columns:48px repeat(3, minmax(0,1fr)); gap:6px; align-items:center; font-size:.9rem; }
   .grid input { width:100%; padding:6px; }
   textarea { font:inherit; width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; }
@@ -64,7 +66,7 @@
     <button data-t="menu">Menú semanal</button>
     <button data-t="recipes">Recetas</button>
     <button data-t="tastes">Gustos</button>
-    <button data-t="tickets">Tickets / fotos</button>
+    <button data-t="tickets">Tickets / mercadillo</button>
   </nav>
   <div id="msg"></div>
   <main>
@@ -128,27 +130,13 @@
         </div>
       </div>
       <div class="card">
-        <h2>Buscar en Mercadona</h2>
-        <form id="searchForm" class="row"><input id="q" placeholder="Ej. leche, tomate frito..."><button class="btn">Buscar</button></form>
-        <ul id="searchRes"></ul>
-      </div>
-      <div class="card">
-        <h2>Añadir a mano (otras tiendas)</h2>
-        <form id="manualForm" class="row">
-          <input id="mName" placeholder="Producto" required>
-          <input id="mPrice" type="number" step="0.01" min="0" placeholder="€">
-          <select id="mStore"></select>
-          <button class="btn">Añadir</button>
-        </form>
-      </div>
-      <div class="card">
         <div class="row" style="justify-content:space-between"><h2 style="margin:0">🛒 Para esta compra</h2><button class="btn ghost" id="clearList">Vaciar lista</button></div>
         <div class="row" style="margin:8px 0">
           <button class="btn ghost" id="dedupBtn" title="Suma las líneas repetidas">🧹 Unir repetidos</button>
           <button class="btn" id="planBtn">🎯 Preparar compra dentro del presupuesto</button>
           <button class="btn ghost" id="allTodayBtn">Todo para hoy</button>
         </div>
-        <div class="mute">Pon la prioridad de cada producto y la app elige qué comprar hoy para quedar entre el mínimo y el máximo. Lo demás queda pendiente. ⚖ marca lo que se compra al peso: al tacharlo te pide el precio final.</div>
+        <div class="mute">Lo del mercadillo va aparte, en la pestaña «Tickets / mercadillo». Pon la prioridad de cada producto y la app elige qué comprar hoy para quedar entre el mínimo y el máximo. Lo demás queda pendiente. ⚖ marca lo que se compra al peso: al tacharlo te pide el precio final.</div>
         <ul id="shopList"></ul>
         <div class="row" style="margin-top:10px"><button class="btn" id="finishBtn">✔ Terminar compra</button></div>
         <form id="saveListForm" class="row" style="margin-top:10px">
@@ -156,22 +144,20 @@
           <button class="btn">💾 Guardar esta lista</button>
         </form>
       </div>
-      <div class="card" id="mkCard">
-        <h2>🥬 Lista del mercadillo</h2>
-        <div class="mute">Sin ticket: apunta lo que vas a comprar y, al pagar, escribe lo que te ha costado cada cosa. Al terminar se guarda como compra y se suma al inventario.</div>
-        <form id="mkForm" class="row" style="margin-top:8px">
-          <input id="mkName" list="itemNames" placeholder="Producto (ej. tomates)" required>
-          <input id="mkQty" type="number" step="any" min="0" value="1" required>
-          <select id="mkUnit"></select>
-          <input id="mkPrice" type="number" step="0.01" min="0" placeholder="€ (opcional)">
+      <div class="card hidden" id="laterCard"><h2>⏭ Pendiente para la próxima compra</h2><ul id="laterList"></ul></div>
+      <details class="card"><summary><strong>➕ Añadir productos a la lista</strong></summary>
+      <h3 style="margin:0 0 6px;font-size:.95rem">Buscar en Mercadona</h3>
+        <form id="searchForm" class="row"><input id="q" placeholder="Ej. leche, tomate frito..."><button class="btn">Buscar</button></form>
+        <ul id="searchRes"></ul>
+<h3 style="margin:12px 0 6px;font-size:.95rem">Añadir a mano (otras tiendas)</h3>
+        <form id="manualForm" class="row">
+          <input id="mName" placeholder="Producto" required>
+          <input id="mPrice" type="number" step="0.01" min="0" placeholder="€">
+          <select id="mStore"></select>
           <button class="btn">Añadir</button>
         </form>
-        <ul id="mkList"></ul>
-        <div id="mkTotal" class="mute"></div>
-        <div class="row" style="margin-top:8px"><button class="btn" id="mkFinish">✔ Terminar mercadillo y guardar en inventario</button></div>
-      </div>
-      <div class="card hidden" id="laterCard"><h2>⏭ Pendiente para la próxima compra</h2><ul id="laterList"></ul></div>
-      <div class="card"><h2>Listas guardadas</h2><ul id="savedList"></ul></div>
+      </details>
+      <details class="card"><summary><strong>💾 Listas guardadas</strong></summary><ul id="savedList"></ul></details>
     </div>
 
     <!-- MENÚ -->
@@ -308,6 +294,20 @@
           <button class="btn" id="tkSave">Guardar compra y añadir al inventario</button>
           <button class="btn ghost" id="tkCancel">Descartar</button>
         </div>
+      </div>
+      <div class="card" id="mkCard">
+        <h2>🥬 Lista del mercadillo</h2>
+        <div class="mute">Sin ticket: apunta lo que vas a comprar y, al pagar, escribe lo que te ha costado cada cosa. Al terminar se guarda como compra y se suma al inventario.</div>
+        <form id="mkForm" class="row" style="margin-top:8px">
+          <input id="mkName" list="itemNames" placeholder="Producto (ej. tomates)" required>
+          <input id="mkQty" type="number" step="any" min="0" value="1" required>
+          <select id="mkUnit"></select>
+          <input id="mkPrice" type="number" step="0.01" min="0" placeholder="€ (opcional)">
+          <button class="btn">Añadir</button>
+        </form>
+        <ul id="mkList"></ul>
+        <div id="mkTotal" class="mute"></div>
+        <div class="row" style="margin-top:8px"><button class="btn" id="mkFinish">✔ Terminar mercadillo y guardar en inventario</button></div>
       </div>
       <div class="card"><h2>Compras anteriores</h2><ul id="purchList"></ul></div>
     </div>
@@ -457,7 +457,7 @@ function renderInv() {
       const n = parseFloat(v.replace(',', '.')); if (!(n >= 0)) return say('Cantidad no válida.');
       await run(n === 0 ? sb.from('inventory').delete().eq('id', r.id) : sb.from('inventory').update({ quantity: n }).eq('id', r.id)); loadInv(); } });
     const del = el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => { await run(sb.from('inventory').delete().eq('id', r.id)); loadInv(); } });
-    return el('li', {}, left, el('div', { className: 'row', style: 'justify-content:flex-end' }, ...(mode === 'cat' ? [] : [cat]), minus, edit, del));
+    return el('li', {}, left, el('div', { className: 'row', style: 'justify-content:flex-end' }, cat, minus, edit, del));
   };
   if (!rows.length) { $('invList').replaceChildren(el('li', { className: 'mute', textContent: invRows.length ? 'Nada coincide con la búsqueda.' : 'El inventario está vacío.' })); return; }
   if (!groupKey) { $('invList').replaceChildren(...rows.map(row)); return; }
@@ -1106,7 +1106,7 @@ $('pAdd').onclick = async () => {
   // recordar el producto elegido para la próxima vez
   await Promise.all(proposals.filter(p => p.on && p.prod).map(p =>
     run(sb.from('items').update({ catalog_product_id: p.prod.id, pack_size: p.size, ...(p.weight ? { unit_weight: p.weight } : {}) }).eq('id', p.item_id))));
-  $('proposal').classList.add('hidden'); await loadList(); say(`${rows.length - merged} productos añadidos a la lista` + (merged ? ` y ${merged} sumados a líneas que ya estaban.` : '.'), true);
+  $('proposal').classList.add('hidden'); await loadList(); say(`${rows.length - merged} productos añadidos a la lista` + (merged ? ` y ${merged} sumados a líneas que ya estaban` : '') + (rows.some(r => r.store_id === mercadilloId()) ? '. Lo del mercadillo está en la pestaña «Tickets / mercadillo».' : '.'), true);
 };
 
 // ---------- Leer receta desde foto (Edge Function "leer-imagen") ----------
