@@ -43,7 +43,7 @@
 
 <!-- ============ LOGIN ============ -->
 <section id="login" class="card hidden">
-  <h2>Planificador de Comidas - Recio</h2>
+  <h2>Planificador de Comidas - Recio <small class="ver" style="font-size:.65em;opacity:.7;font-weight:400"></small></h2>
   <form id="loginForm" style="display:grid;gap:8px">
     <input type="email" id="email" placeholder="Email" required>
     <input type="password" id="pass" placeholder="Contraseña" required>
@@ -53,7 +53,7 @@
 
 <!-- ============ APP ============ -->
 <div id="app" class="hidden">
-  <header><h1>🧺 Planificador de Comidas - Recio</h1><button class="btn ghost" id="logout" style="color:#fff;border-color:#fff8">Salir</button></header>
+  <header><h1>🧺 Planificador de Comidas - Recio <small class="ver" style="font-size:.65em;opacity:.85;font-weight:400"></small></h1><button class="btn ghost" id="logout" style="color:#fff;border-color:#fff8">Salir</button></header>
   <nav id="tabs">
     <button data-t="inv" class="on">Inventario</button>
     <button data-t="list">Compra</button>
@@ -146,12 +146,26 @@
         <h2>Esta semana</h2>
         <div class="row" style="margin-bottom:10px">
           <button class="btn" id="autoFill">✨ Rellenar huecos por mí</button>
+          <button class="btn" id="menuAiBtn">✨ Crear recetas con lo que tengo</button>
           <button class="btn" id="proposeBtn">🛒 Proponer compra del menú</button>
           <button class="btn ghost" id="clearWeek">Vaciar semana</button>
         </div>
         <div class="mute" style="margin-bottom:8px">Escribe un nombre de receta (autocompleta) o texto libre. "Rellenar" solo toca los huecos vacíos.</div>
         <div class="grid" id="menuGrid"></div>
         <datalist id="recipeNames"></datalist>
+      </div>
+      <div class="card hidden" id="menuHint">
+        <span id="menuHintTxt"></span>
+        <button class="btn" id="menuAiBtn2" style="margin-left:6px">✨ Crear menú con IA</button>
+      </div>
+      <div class="card hidden" id="menuAI">
+        <h2>✨ Recetas con lo que tienes</h2>
+        <div class="mute">Pensadas para gastar primero lo que caduca y para cocinar una vez y comer dos. Revísalas: puedes añadirlas una a una o todas a la vez.</div>
+        <div id="menuAiOut" style="margin-top:8px"></div>
+        <div class="row">
+          <button class="btn" id="menuAiAdd">Añadir todas y rellenar la semana</button>
+          <button class="btn ghost" id="menuAiClose">Cerrar</button>
+        </div>
       </div>
       <div class="card hidden" id="proposal">
         <h2>Compra propuesta para el menú</h2>
@@ -273,7 +287,10 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 const cfg = await import('./config.js').catch(() => null);
 if (!cfg) { document.body.textContent = 'Falta el archivo config.js junto a index.html (ver instrucciones).'; throw new Error('config.js no encontrado'); }
 const sb = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
+const APP_VERSION = '1.9';                                   // subir este número en cada actualización
 const $ = id => document.getElementById(id);
+document.querySelectorAll('.ver').forEach(e => { e.textContent = 'v' + APP_VERSION; });
+document.title += ' v' + APP_VERSION;
 let stores = [], budget = { min: 20, max: 25 };
 
 const say = (t, ok = false) => { $('msg').textContent = t || ''; $('msg').className = ok ? 'ok' : ''; };
@@ -564,6 +581,7 @@ async function loadMenu() {
   });
   cells.filter(c => c.tagName === 'INPUT').forEach(i => i.setAttribute('list', 'recipeNames'));
   $('menuGrid').replaceChildren(...cells);
+  menuHint();
 }
 $('clearWeek').onclick = async () => {
   if (!confirm('¿Vaciar todo el menú de esta semana?')) return;
@@ -1218,14 +1236,22 @@ async function sugCard(r, stockMap) {
   let prop = 0, pack = 0; const noPrice = [];
   ings.forEach((i, idx) => { const pr = priced[idx]; if (!pr) { noPrice.push(i.n); return; } prop += pr.prop; pack += pr.pack; });
   const addBtn = el('button', { className: 'btn', textContent: 'Añadir a mis recetas' });
-  addBtn.onclick = async () => { addBtn.disabled = true; if (await addSuggested(r, ings)) addBtn.textContent = '✓ Añadida'; else addBtn.disabled = false; };
+  let added = false;
+  const doAdd = async () => {
+    if (added) return true;
+    addBtn.disabled = true;
+    if (await addSuggested(r, ings)) { added = true; addBtn.textContent = '✓ Añadida'; return true; }
+    addBtn.disabled = false; return false;
+  };
+  addBtn.onclick = doAdd;
   const editBtn = el('button', { className: 'btn ghost', textContent: 'Editar antes',
     onclick: () => fillRecipeForm({ ...r, ingredientes: ings.map(i => ({ nombre: i.n, cantidad: i.q, unidad: i.u })) }) });
   const li = (t, extra = '') => el('li', { style: 'display:block;border:0;padding:2px 0;font-size:.9rem' + extra, textContent: t });
-  return el('div', { style: 'border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px' },
+  const card = el('div', { style: 'border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:10px' },
     el('div', {}, el('strong', { textContent: r.nombre }),
-      el('span', { className: 'mute', textContent: ` · ${r.minutos ? r.minutos + ' min · ' : ''}${(r.momentos || []).join('/')}` })),
+      el('span', { className: 'mute', textContent: ` · ${r.minutos ? r.minutos + ' min · ' : ''}${r.personas ? r.personas + ' pers. · ' : ''}${(r.momentos || []).join('/')}` })),
     el('div', { className: 'mute', textContent: (r.etiquetas || []).join(', ') }),
+    (r.aprovecha || []).length ? el('div', { className: 'mute', textContent: '♻ Aprovecha: ' + r.aprovecha.join(', ') }) : '',
     el('ul', { style: 'margin:6px 0' }, ...ings.map(i => li(`${i.missing === 0 ? '✓' : '＋'} ${+i.q.toFixed(2)} ${i.u} ${i.n}` +
       (i.missing === 0 ? ' (lo tienes)' : i.have > 0 ? ` (tienes ${+i.have.toFixed(2)})` : '')))),
     el('details', {}, el('summary', { className: 'mute', textContent: 'Preparación' }),
@@ -1234,6 +1260,8 @@ async function sugCard(r, stockMap) {
       (noPrice.length ? ` · sin precio: ${noPrice.join(', ')}` : '') }),
     (r.dudas || []).length ? el('div', { className: 'soon', style: 'font-size:.85rem', textContent: '⚠ ' + r.dudas.join(' · ') }) : '',
     el('div', { className: 'row' }, addBtn, editBtn));
+  card.addNow = doAdd;                                           // para "Añadir todas"
+  return card;
 }
 async function addSuggested(r, ings) {
   const bad = ings.find(i => itemsCache.has(i.n.toLowerCase()) && itemsCache.get(i.n.toLowerCase()) !== i.u);
@@ -1279,6 +1307,73 @@ async function sugerir(more) {
 }
 $('sugForm').onsubmit = e => { e.preventDefault(); sugerir(false); };
 $('sugMore').onclick = () => sugerir(true);
+
+// ---------- MENÚ CON IA (aprovechamiento + batch cooking) ----------
+async function menuSlots() {
+  const rows = await getPlan();
+  const empty = { desayuno: 0, comida: 0, cena: 0 };
+  weekDays().forEach(d => MEALS.forEach(m => { if (!rows.some(r => r.day === iso(d) && r.meal === m && (r.title || r.recipe_id))) empty[m]++; }));
+  return empty;
+}
+async function menuHint() {
+  try {
+    const [empty, st] = await Promise.all([menuSlots(), run(sb.from('stock').select('name,quantity,next_expiry'))]);
+    const total = empty.desayuno + empty.comida + empty.cena;
+    const soon = st.filter(s => Number(s.quantity) > 0 && s.next_expiry && (new Date(s.next_expiry) - Date.now()) / 864e5 <= 5);
+    const box = $('menuHint');
+    if (!total || !soon.length) { box.classList.add('hidden'); return; }
+    $('menuHintTxt').textContent = `⏳ Caducan pronto: ${soon.slice(0, 5).map(s => s.name).join(', ')}${soon.length > 5 ? '…' : ''}. Quedan ${total} huecos en el menú.`;
+    box.classList.remove('hidden');
+  } catch { $('menuHint').classList.add('hidden'); }
+}
+async function menuIA() {
+  const btns = [$('menuAiBtn'), $('menuAiBtn2')];
+  btns.forEach(b => b.disabled = true);
+  try {
+    const empty = await menuSlots();
+    const pedido = { desayuno: Math.min(2, empty.desayuno), comida: Math.min(3, Math.ceil(empty.comida / 2)), cena: Math.min(3, Math.ceil(empty.cena / 2)) };
+    if (!pedido.desayuno && !pedido.comida && !pedido.cena) { say('El menú de esta semana ya está completo.'); return; }
+    say('Creando recetas con lo que tienes… (puede tardar unos segundos)', true);
+    const st = await run(sb.from('stock').select('name,unit,quantity,next_expiry'));
+    const have = st.filter(s => Number(s.quantity) > 0);
+    const dias = s => s.next_expiry ? Math.ceil((new Date(s.next_expiry) - Date.now()) / 864e5) : null;
+    const caducan = have.filter(s => dias(s) !== null && dias(s) >= 0 && dias(s) <= 7)
+      .sort((a, b) => dias(a) - dias(b)).map(s => ({ nombre: s.name, cantidad: Number(s.quantity), unidad: s.unit, dias: dias(s) }));
+    const ctx = {
+      pedido, caducan,
+      tengo: have.map(s => s.name).slice(0, 80),
+      productos: [...itemsCache].slice(0, 150).map(([n, u]) => `${n} (${u})`),
+      encantan: tastes.filter(t => t.level > 0).map(t => t.name),
+      poco: tastes.filter(t => t.level === -1).map(t => t.name),
+      nunca: tastes.filter(t => t.level <= -2).map(t => t.name),
+      excluir: recipes.map(r => r.name).slice(0, 100),
+    };
+    const { data, error } = await sb.functions.invoke('leer-imagen', { body: { kind: 'menu', text: 'menú semanal', context: ctx } });
+    if (error) { let m = error.message; try { m = (await error.context.json()).error || m; } catch {} throw new Error(m); }
+    const recs = (data.result?.recetas || []).filter(r => r.nombre);
+    if (!recs.length) throw new Error('la IA no devolvió recetas; inténtalo de nuevo');
+    const stockMap = new Map(have.map(s => [s.name.toLowerCase(), Number(s.quantity)]));
+    say('Calculando costes con el catálogo…', true);
+    const cards = [];
+    for (const r of recs) cards.push(await sugCard(r, stockMap));
+    $('menuAiOut').replaceChildren(...cards);
+    $('menuAI').classList.remove('hidden');
+    $('menuAI').scrollIntoView({ behavior: 'smooth' });
+    say('');
+  } catch (err) { say('No se pudo crear el menú con IA: ' + (err.message || err)); }
+  finally { btns.forEach(b => b.disabled = false); }
+}
+$('menuAiBtn').onclick = menuIA;
+$('menuAiBtn2').onclick = menuIA;
+$('menuAiClose').onclick = () => { $('menuAI').classList.add('hidden'); $('menuAiOut').replaceChildren(); };
+$('menuAiAdd').onclick = async () => {
+  $('menuAiAdd').disabled = true;
+  try {
+    for (const c of [...$('menuAiOut').children]) { if (c.addNow && !(await c.addNow())) return; }
+    $('menuAI').classList.add('hidden'); $('menuAiOut').replaceChildren();
+    $('autoFill').click();
+  } finally { $('menuAiAdd').disabled = false; }
+};
 
 setIngredients([]);
 boot();
