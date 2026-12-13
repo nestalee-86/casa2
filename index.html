@@ -37,7 +37,7 @@
   .hidden { display:none; }
   details.card > summary { cursor:pointer; padding:2px 0; }
   details.card[open] > summary { margin-bottom:10px; }
-  .grid { display:grid; grid-template-columns:48px repeat(3, minmax(0,1fr)); gap:6px; align-items:center; font-size:.9rem; }
+  .grid { display:grid; grid-template-columns:72px repeat(3, minmax(0,1fr)); gap:6px; align-items:center; font-size:.9rem; }
   .grid input { width:100%; padding:6px; }
   textarea { font:inherit; width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; }
   #msg.ok { color:var(--acc); }
@@ -178,7 +178,7 @@
           <button class="btn" id="proposeBtn">🛒 Proponer compra del menú</button>
           <button class="btn ghost" id="clearWeek">Vaciar semana</button>
         </div>
-        <div class="mute" style="margin-bottom:8px">Escribe un nombre de receta (autocompleta) o texto libre. "Rellenar" solo toca los huecos vacíos.</div>
+        <div class="mute" style="margin-bottom:8px">Escribe un nombre de receta (autocompleta) o texto libre. "Rellenar" solo toca los huecos vacíos. Con el botón ⋯ de cada hueco (o del día) lo marcas como «🚫 No hace falta», «Comemos fuera» o «No estamos»: no se rellena ni se compra para él.</div>
         <div class="grid" id="menuGrid"></div>
         <datalist id="recipeNames"></datalist>
       </div>
@@ -331,7 +331,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 const cfg = await import('./config.js').catch(() => null);
 if (!cfg) { document.body.textContent = 'Falta el archivo config.js junto a index.html (ver instrucciones).'; throw new Error('config.js no encontrado'); }
 const sb = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
-const APP_VERSION = '2.3';                                   // subir este número en cada actualización
+const APP_VERSION = '2.4';                                   // subir este número en cada actualización
 const $ = id => document.getElementById(id);
 document.querySelectorAll('.ver').forEach(e => { e.textContent = 'v' + APP_VERSION; });
 document.title += ' v' + APP_VERSION;
@@ -843,6 +843,11 @@ $('wkNext').onclick = () => setWeek(weekOffset + 1);
 $('wkToday').onclick = () => setWeek(0);
 $('wkNextWeek').onclick = () => setWeek(1);
 
+const SKIPS = ['🚫 Comemos fuera', '🚫 No estamos', '🚫 No hace falta'];   // huecos que no hay que planificar ni comprar
+const isSkip = t => /^🚫/.test(t || '');
+const setSlot = (day, meal, title) => run(sb.from('meal_plan').upsert({ day, meal, title, recipe_id: null, leftover: false }, { onConflict: 'day,meal' }));
+const miniSel = (title, ...opts) => el('select', { title, style: 'appearance:none;-webkit-appearance:none;width:26px;padding:4px 0;text-align:center;flex:none;cursor:pointer;color:var(--mute)' },
+  el('option', { value: '', textContent: '⋯' }), ...opts);
 async function loadMenu() {
   const days = weekDays();
   $('weekTitle').textContent = weekLabel();
@@ -851,19 +856,39 @@ async function loadMenu() {
   const get = (d, m) => rows.find(r => r.day === iso(d) && r.meal === m)?.title || '';
   const cells = [el('b'), ...MEALS.map(m => el('b', { textContent: m[0].toUpperCase() + m.slice(1) }))];
   days.forEach(d => {
-    cells.push(el('span', { textContent: d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }), style: iso(d) === todayIso() ? 'font-weight:700;color:var(--acc)' : '' }));
-    MEALS.forEach(m => cells.push(el('input', {
-      value: get(d, m), placeholder: '—',
-      onchange: async ev => {
-        const v = ev.target.value.trim();
-        const leftover = /\(sobras\)\s*$/i.test(v);                 // "Fideos (sobras)" = recetas repetidas
-        const base = v.replace(/\s*\(sobras\)\s*$/i, '');
-        const rec = recipes.find(r => r.name.toLowerCase() === base.toLowerCase());
-        await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: v, recipe_id: rec?.id ?? null, leftover: leftover && !!rec }, { onConflict: 'day,meal' }));
-      }
-    })));
+    const dayOpt = miniSel('Todo el día', ...SKIPS.filter(x => x !== SKIPS[2]).map(x => el('option', { value: x, textContent: 'Día entero: ' + x.slice(3) })),
+      el('option', { value: '-', textContent: '↺ Vaciar el día' }));
+    dayOpt.onchange = async () => {
+      const v = dayOpt.value; if (!v) return;
+      if (v === '-') await run(sb.from('meal_plan').delete().eq('day', iso(d)));
+      else await Promise.all(MEALS.map(m => setSlot(iso(d), m, v)));
+      loadMenu();
+    };
+    cells.push(el('span', { style: 'display:flex;align-items:center;gap:2px;' + (iso(d) === todayIso() ? 'font-weight:700;color:var(--acc)' : '') },
+      d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }), dayOpt));
+    MEALS.forEach(m => {
+      const title = get(d, m), skip = isSkip(title);
+      const inp = el('input', {
+        value: title, placeholder: '—', style: 'flex:1;min-width:0;width:auto' + (skip ? ';background:#eee;color:var(--mute);font-style:italic' : ''),
+        onchange: async () => {
+          const v = inp.value.trim();
+          const leftover = /\(sobras\)\s*$/i.test(v);                 // "Fideos (sobras)" = recetas repetidas
+          const base = v.replace(/\s*\(sobras\)\s*$/i, '');
+          const rec = recipes.find(r => r.name.toLowerCase() === base.toLowerCase());
+          await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: v, recipe_id: rec?.id ?? null, leftover: leftover && !!rec }, { onConflict: 'day,meal' }));
+        }
+      });
+      inp.setAttribute('list', 'recipeNames');
+      const sel = miniSel('No hace falta (comemos fuera, no estamos…)', ...SKIPS.map(x => el('option', { value: x, textContent: x })),
+        el('option', { value: '-', textContent: '↺ Vaciar hueco' }));
+      sel.onchange = async () => {
+        const v = sel.value; if (!v) return;
+        if (v === '-') await run(sb.from('meal_plan').delete().eq('day', iso(d)).eq('meal', m)); else await setSlot(iso(d), m, v);
+        loadMenu();
+      };
+      cells.push(el('div', { style: 'display:flex;gap:2px;min-width:0' }, inp, sel));
+    });
   });
-  cells.filter(c => c.tagName === 'INPUT').forEach(i => i.setAttribute('list', 'recipeNames'));
   $('menuGrid').replaceChildren(...cells);
   menuHint();
 }
