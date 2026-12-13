@@ -129,6 +129,18 @@
           <button class="btn ghost" id="bSave">Guardar presupuesto</button>
         </div>
       </div>
+      <details class="card"><summary><strong>➕ Añadir productos a la lista</strong></summary>
+      <h3 style="margin:0 0 6px;font-size:.95rem">Buscar en Mercadona</h3>
+        <form id="searchForm" class="row"><input id="q" placeholder="Ej. leche, tomate frito..."><button class="btn">Buscar</button></form>
+        <ul id="searchRes"></ul>
+<h3 style="margin:12px 0 6px;font-size:.95rem">Añadir a mano (otras tiendas)</h3>
+        <form id="manualForm" class="row">
+          <input id="mName" placeholder="Producto" required>
+          <input id="mPrice" type="number" step="0.01" min="0" placeholder="€">
+          <select id="mStore"></select>
+          <button class="btn">Añadir</button>
+        </form>
+      </details>
       <div class="card">
         <div class="row" style="justify-content:space-between"><h2 style="margin:0">🛒 Para esta compra</h2><button class="btn ghost" id="clearList">Vaciar lista</button></div>
         <div class="row" style="margin:8px 0">
@@ -145,18 +157,6 @@
         </form>
       </div>
       <div class="card hidden" id="laterCard"><h2>⏭ Pendiente para la próxima compra</h2><ul id="laterList"></ul></div>
-      <details class="card"><summary><strong>➕ Añadir productos a la lista</strong></summary>
-      <h3 style="margin:0 0 6px;font-size:.95rem">Buscar en Mercadona</h3>
-        <form id="searchForm" class="row"><input id="q" placeholder="Ej. leche, tomate frito..."><button class="btn">Buscar</button></form>
-        <ul id="searchRes"></ul>
-<h3 style="margin:12px 0 6px;font-size:.95rem">Añadir a mano (otras tiendas)</h3>
-        <form id="manualForm" class="row">
-          <input id="mName" placeholder="Producto" required>
-          <input id="mPrice" type="number" step="0.01" min="0" placeholder="€">
-          <select id="mStore"></select>
-          <button class="btn">Añadir</button>
-        </form>
-      </details>
       <details class="card"><summary><strong>💾 Listas guardadas</strong></summary><ul id="savedList"></ul></details>
     </div>
 
@@ -289,6 +289,7 @@
       <div class="card hidden" id="tkCard">
         <h2>Revisa el ticket</h2>
         <div id="tkInfo" class="mute" style="margin-bottom:8px"></div>
+        <label class="mute" style="display:block;margin-bottom:8px">Tienda <select id="tkStore"></select></label>
         <div id="tkRows"></div>
         <div class="row" style="margin-top:10px">
           <button class="btn" id="tkSave">Guardar compra y añadir al inventario</button>
@@ -322,7 +323,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 const cfg = await import('./config.js').catch(() => null);
 if (!cfg) { document.body.textContent = 'Falta el archivo config.js junto a index.html (ver instrucciones).'; throw new Error('config.js no encontrado'); }
 const sb = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
-const APP_VERSION = '2.0';                                   // subir este número en cada actualización
+const APP_VERSION = '2.2';                                   // subir este número en cada actualización
 const $ = id => document.getElementById(id);
 document.querySelectorAll('.ver').forEach(e => { e.textContent = 'v' + APP_VERSION; });
 document.title += ' v' + APP_VERSION;
@@ -416,6 +417,10 @@ function guessCategory(name) {
 const catOf = r => (r.items.category && CATS.includes(r.items.category)) ? r.items.category : guessCategory(r.items.name);
 $('iCat').replaceChildren(el('option', { value: '', textContent: 'Categoría (auto)' }), ...CATS.map(c => el('option', { value: c, textContent: c })));
 // Nombres casi iguales ("tomate" / "tomates") para no duplicar productos
+// Unidades siempre en minúscula y con un único nombre ("Ud", "uds", "Unidades" -> "ud")
+const UNIT_ALIAS = { ud: 'ud', uds: 'ud', u: 'ud', unidad: 'ud', unidades: 'ud', kg: 'kg', kilo: 'kg', kilos: 'kg', g: 'g', gr: 'g', gramo: 'g', gramos: 'g',
+  l: 'l', lt: 'l', litro: 'l', litros: 'l', ml: 'ml', paquete: 'paquete', paquetes: 'paquete' };
+const normUnit = u => { const k = norm(u || 'ud').trim().replace(/\.$/, ''); return UNIT_ALIAS[k] || k; };
 const stem = s => norm(s).trim().replace(/(es|s)$/, '');
 const similarName = name => [...itemsCache.keys()].find(k => k !== name.toLowerCase() && stem(k) === stem(name));
 
@@ -431,6 +436,7 @@ async function addStock(itemId, quantity, location, expires, source) {
 let invRows = [];
 async function loadInv() {
   invRows = await run(sb.from('inventory').select('id,item_id,quantity,location,expires_on,items(name,unit,unit_weight,category)').order('expires_on', { nullsFirst: false }));
+  invRows.forEach(r => { r.items.unit = normUnit(r.items.unit); });
   renderInv();
 }
 function renderInv() {
@@ -625,6 +631,7 @@ $('mkForm').onsubmit = async e => {
   const name = $('mkName').value.trim(), q = +$('mkQty').value, price = parseFloat($('mkPrice').value) || 0;
   const it = await run(sb.from('items').select('id,unit').ilike('name', esc(name)).maybeSingle());
   let u = $('mkUnit').value, qty = q;
+  if (it) it.unit = normUnit(it.unit);
   if (it && it.unit !== u) { const c = toUnit(q, u, it.unit, weightOf(name)); if (c === null) return say(`"${name}" ya existe medido en ${it.unit}. Elige esa unidad.`); qty = +c.toFixed(3); u = it.unit; }
   await addToList({ name, quantity: qty, unit: u, store_id: mercadilloId(), item_id: it?.id ?? null, est_price: price });
   e.target.reset(); $('mkQty').value = 1; $('mkUnit').value = 'ud'; loadList();
@@ -844,6 +851,8 @@ async function loadRecipes() {
   const its = await run(sb.from('items').select('name,unit,pack_size,unit_weight,catalog_product_id').order('name'));
   catCache = new Map(its.filter(i => i.catalog_product_id).map(i => [i.name.toLowerCase(), i.catalog_product_id]));
   weightCache = new Map(its.filter(i => i.unit_weight).map(i => [i.name.toLowerCase(), Number(i.unit_weight)]));
+  its.forEach(i => { i.unit = normUnit(i.unit); });
+  recipes.forEach(r => r.recipe_ingredients.forEach(i => { i.items.unit = normUnit(i.items.unit); }));
   itemsCache = new Map(its.map(i => [i.name.toLowerCase(), i.unit]));
   packCache = new Map(its.filter(i => i.pack_size).map(i => [i.name.toLowerCase(), Number(i.pack_size)]));
   $('itemNames').replaceChildren(...its.map(i => el('option', { value: i.name })));
@@ -870,7 +879,7 @@ async function loadRecipes() {
 }
 async function findOrCreateItem(name, unit, category = null) {
   let it = await run(sb.from('items').select('id').ilike('name', esc(name)).maybeSingle());
-  if (!it) it = await run(sb.from('items').insert({ name, unit, category: category || guessCategory(name) }).select('id').single());
+  if (!it) it = await run(sb.from('items').insert({ name, unit: normUnit(unit), category: category || guessCategory(name) }).select('id').single());
   return it.id;
 }
 $('recipeForm').onsubmit = async e => {
@@ -1283,12 +1292,20 @@ async function extractPdfLines(file) {                       // el PDF se lee aq
 function parseTicket(lines) {
   const text = lines.join('\n');
   const d = text.match(/(\d{2})\/(\d{2})\/(\d{4})/);
-  const start = lines.findIndex(l => /Cnt\.?\s+Descripci/i.test(l));
-  let end = lines.findIndex((l, i) => i > start && /^TOTAL\s*\(€\)/i.test(l));
+  let start = lines.findIndex(l => /Cnt\.?\s+Descripci/i.test(l));
+  const simple = start < 0;                                  // ticket sin columna de cantidad: "Descripción  Importe"
+  if (simple) start = lines.findIndex(l => /Descripci[oó]n\s+Importe/i.test(l));
+  const isTotal = l => /^TOTAL\s*\(€\)/i.test(l) || /^TOTAL\s+[\d.,]+\s*(?:€)?$/i.test(l);
+  let end = lines.findIndex((l, i) => i > start && isTotal(l));
   if (end < 0) end = lines.length;
   const body = lines.slice(start + 1, end), out = [];
   for (let i = 0; i < body.length; i++) {
     let m, it = null;
+    if (simple) {
+      if ((m = body[i].match(/^(.+?)\s+(\d+,\d{2})\s*€?$/)) && toNum(m[2]) > 0 && !/^(parking|tarjeta|total|iva|entregado|cambio|descuento)/i.test(m[1]))
+        out.push({ n: 1, desc: m[1], unit: toNum(m[2]), total: toNum(m[2]) });
+      continue;
+    }
     if ((m = body[i].match(/^(\d+)\s+(.+?)\s+(\d+,\d{2})\s+(\d+,\d{2})$/))) it = { n: +m[1], desc: m[2], unit: toNum(m[3]), total: toNum(m[4]) };
     else if ((m = body[i].match(/^(\d+)\s+(.+?)\s+(\d+,\d{2})$/))) it = { n: +m[1], desc: m[2], unit: +(toNum(m[3]) / +m[1]).toFixed(2), total: toNum(m[3]) };
     else if ((m = body[i].match(/^(\d+)\s+(\D.+)$/)) && /kg/i.test(body[i + 1] || '')) it = { n: +m[1], desc: m[2], unit: null, total: null };
@@ -1297,10 +1314,12 @@ function parseTicket(lines) {
     if (w) { it.kg = toNum(w[1]); it.unit = toNum(w[2]); if (w[3]) it.total = toNum(w[3]); i++; }
     if (it.total !== null) out.push(it);
   }
+  const day = d ? `${d[3]}-${d[2]}-${d[1]}` : iso(new Date());
+  const total = toNum((text.match(/^TOTAL\s*(?:\(€\))?\s*([\d.,]+)/im) || [])[1]);
   return {
-    day: d ? `${d[3]}-${d[2]}-${d[1]}` : iso(new Date()),
-    ref: (text.match(/FACTURA SIMPLIFICADA:\s*([\d-]+)/i) || [])[1] || null,
-    total: toNum((text.match(/TOTAL\s*\(€\)\s*([\d.,]+)/i) || [])[1]),
+    day, total,
+    // sin número de factura se usa fecha + total, para no importar dos veces el mismo ticket
+    ref: (text.match(/FACTURA SIMPLIFICADA:\s*([\d-]+)/i) || [])[1] || (simple && total != null ? `txt-${day}-${total}-${out.length}` : null),
     store: /MERCADONA/i.test(text) ? 'Mercadona' : null,
     lines: out,
   };
@@ -1381,6 +1400,7 @@ async function startTicket(lines) {
   const meta = parseTicket(lines);
   if (!meta.lines.length) return say('No he encontrado líneas de producto en ese ticket. Prueba a pegar el texto.');
   const [items, al] = await Promise.all([run(sb.from('items').select('id,name,unit')), run(sb.from('ticket_aliases').select('*'))]);
+  items.forEach(i => { i.unit = normUnit(i.unit); });
   const aliases = new Map(al.map(a => [a.description, a]));
   $('tkRows').replaceChildren();
   const prepared = await Promise.all(meta.lines.map(async L => {
@@ -1399,6 +1419,7 @@ async function startTicket(lines) {
   const sum = +meta.lines.reduce((s, l) => s + l.total, 0).toFixed(2);
   $('tkInfo').textContent = `${meta.day} · total ${eur(meta.total)} · ${meta.lines.length} líneas` +
     (meta.total != null && Math.abs(sum - meta.total) > 0.01 ? ` · ⚠ las líneas suman ${eur(sum)}: puede faltar alguna` : '');
+  $('tkStore').replaceChildren(...stores.map(x => el('option', { value: x.name, textContent: x.name, selected: x.name === (meta.store || 'Mercadona') })));
   $('tkCard').classList.remove('hidden'); say('Ticket leído. Revisa cada línea y pulsa Guardar.', true);
 }
 $('tkBtn').onclick = () => $('tkFile').click();
@@ -1421,7 +1442,7 @@ $('tkSave').onclick = async () => {
     const dup = await run(sb.from('purchases').select('id').eq('ticket_ref', tk.meta.ref).maybeSingle());
     if (dup) return say('Este ticket ya se importó antes.');
   }
-  const store = stores.find(s => s.name === (tk.meta.store || 'Mercadona'));
+  const store = stores.find(s => s.name === $('tkStore').value);
   const p = await run(sb.from('purchases').insert({ store_id: store?.id ?? null, purchased_on: tk.meta.day, total: tk.meta.total, source: 'pdf', ticket_ref: tk.meta.ref }).select('id').single());
   for (const x of rows) {
     let itemId = null;
