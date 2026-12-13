@@ -163,7 +163,15 @@
     <!-- MENÚ -->
     <div id="t-menu" class="hidden">
       <div class="card">
-        <h2>Esta semana</h2>
+        <div class="row" style="flex-wrap:nowrap;margin-bottom:6px">
+          <button class="btn ghost" id="wkPrev" title="Semana anterior">◀</button>
+          <h2 id="weekTitle" style="margin:0;flex:1;text-align:center">Esta semana</h2>
+          <button class="btn ghost" id="wkNext" title="Semana siguiente">▶</button>
+        </div>
+        <div class="row" style="justify-content:center;margin-bottom:10px">
+          <button class="btn ghost" id="wkToday">Esta semana</button>
+          <button class="btn ghost" id="wkNextWeek">Semana que viene</button>
+        </div>
         <div class="row" style="margin-bottom:10px">
           <button class="btn" id="autoFill">✨ Rellenar huecos por mí</button>
           <button class="btn" id="menuAiBtn">✨ Crear recetas con lo que tengo</button>
@@ -188,7 +196,7 @@
         </div>
       </div>
       <div class="card hidden" id="proposal">
-        <h2>Compra propuesta para el menú</h2>
+        <h2 id="pTitle">Compra propuesta para el menú</h2>
         <div class="bar" id="pBar"><i></i></div>
         <div id="pTxt" class="mute"></div>
         <ul id="pList"></ul>
@@ -323,7 +331,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 const cfg = await import('./config.js').catch(() => null);
 if (!cfg) { document.body.textContent = 'Falta el archivo config.js junto a index.html (ver instrucciones).'; throw new Error('config.js no encontrado'); }
 const sb = createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY);
-const APP_VERSION = '2.2';                                   // subir este número en cada actualización
+const APP_VERSION = '2.3';                                   // subir este número en cada actualización
 const $ = id => document.getElementById(id);
 document.querySelectorAll('.ver').forEach(e => { e.textContent = 'v' + APP_VERSION; });
 document.title += ' v' + APP_VERSION;
@@ -746,8 +754,9 @@ $('manualForm').onsubmit = async e => {
 };
 
 // ---------- MENÚ SEMANAL ----------
+let weekOffset = 0;                                        // 0 = esta semana, 1 = la que viene...
 function weekDays() {
-  const d = new Date(); const dow = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dow);
+  const d = new Date(); const dow = (d.getDay() + 6) % 7; d.setDate(d.getDate() - dow + weekOffset * 7);
   return [...Array(7)].map((_, i) => { const x = new Date(d); x.setDate(d.getDate() + i); return x; });
 }
 const iso = d => d.toLocaleDateString('sv');   // YYYY-MM-DD en hora local
@@ -814,14 +823,35 @@ function equiv(r) {                                          // "3 kg ≈ 20 ud"
 }
 const weekRange = () => { const d = weekDays(); return [iso(d[0]), iso(d[6])]; };
 const getPlan = () => { const [a, b] = weekRange(); return run(sb.from('meal_plan').select('*').gte('day', a).lte('day', b)); };
+const todayIso = () => iso(new Date());
+// Comidas ya planeadas desde hoy hasta el final de la semana elegida (las de semanas anteriores todavía por cocinar también gastan despensa)
+async function getPlanPending() {
+  const b = weekRange()[1], t = todayIso();
+  if (t > b) return [];                                         // semana ya pasada
+  return run(sb.from('meal_plan').select('*').gte('day', t).lte('day', b));
+}
+function weekLabel() {
+  const d = weekDays(), f = x => x.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+  const name = weekOffset === 0 ? 'Esta semana' : weekOffset === 1 ? 'Semana que viene' : weekOffset === -1 ? 'Semana pasada' : 'Semana';
+  return `${name} · ${f(d[0])} – ${f(d[6])}`;
+}
+function setWeek(n) {
+  weekOffset = n; $('proposal').classList.add('hidden'); $('menuAI').classList.add('hidden'); $('menuAiOut').replaceChildren(); loadMenu();
+}
+$('wkPrev').onclick = () => setWeek(weekOffset - 1);
+$('wkNext').onclick = () => setWeek(weekOffset + 1);
+$('wkToday').onclick = () => setWeek(0);
+$('wkNextWeek').onclick = () => setWeek(1);
 
 async function loadMenu() {
   const days = weekDays();
+  $('weekTitle').textContent = weekLabel();
+  $('wkToday').disabled = weekOffset === 0; $('wkNextWeek').disabled = weekOffset === 1;
   const rows = await getPlan();
   const get = (d, m) => rows.find(r => r.day === iso(d) && r.meal === m)?.title || '';
   const cells = [el('b'), ...MEALS.map(m => el('b', { textContent: m[0].toUpperCase() + m.slice(1) }))];
   days.forEach(d => {
-    cells.push(el('span', { textContent: d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }) }));
+    cells.push(el('span', { textContent: d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }), style: iso(d) === todayIso() ? 'font-weight:700;color:var(--acc)' : '' }));
     MEALS.forEach(m => cells.push(el('input', {
       value: get(d, m), placeholder: '—',
       onchange: async ev => {
@@ -838,7 +868,7 @@ async function loadMenu() {
   menuHint();
 }
 $('clearWeek').onclick = async () => {
-  if (!confirm('¿Vaciar todo el menú de esta semana?')) return;
+  if (!confirm(`¿Vaciar todo el menú de la semana: ${weekLabel()}?`)) return;
   const [a, b] = weekRange();
   await run(sb.from('meal_plan').delete().gte('day', a).lte('day', b));
   loadMenu();
@@ -954,7 +984,7 @@ function score(r, stock, soon, used, last) {
 }
 $('autoFill').onclick = async () => {
   if (!recipes.length) return say('Primero añade recetas en la pestaña Recetas.');
-  const days = weekDays(), plan = await getPlan();
+  const days = weekDays(), plan = await getPlan(), pending = await getPlanPending(), tIso = todayIso();
   const st = await run(sb.from('stock').select('item_id,quantity,next_expiry'));
   const stock = new Map(st.map(s => [s.item_id, Number(s.quantity)]));
   const soon = new Set(st.filter(s => s.quantity > 0 && s.next_expiry && (new Date(s.next_expiry) - Date.now()) / 864e5 <= 5).map(s => s.item_id));
@@ -962,13 +992,15 @@ $('autoFill').onclick = async () => {
   plan.forEach(p => {
     if (p.title || p.recipe_id) filled.add(p.day + '|' + p.meal);
     const r = recipes.find(x => x.id === p.recipe_id);
-    if (r && !p.leftover) { used.set(r.id, (used.get(r.id) || 0) + 1); consume(stock, r); }   // las sobras no gastan ingredientes
+    if (r && !p.leftover) used.set(r.id, (used.get(r.id) || 0) + 1);
   });
+  // lo que ya está planeado desde hoy hasta el final de la semana elegida gasta despensa (las sobras no)
+  pending.forEach(p => { const r = recipes.find(x => x.id === p.recipe_id); if (r && !p.leftover) consume(stock, r); });
   const slots = days.flatMap(d => MEALS.map(m => ({ day: iso(d), meal: m })));
   const key = s => s.day + '|' + s.meal;
   for (let i = 0; i < slots.length; i++) {
     const s = slots[i];
-    if (filled.has(key(s))) continue;
+    if (filled.has(key(s)) || s.day < tIso) continue;          // no se rellenan días que ya han pasado
     let best = null, bs = -Infinity;
     for (const r of recipes.filter(r => (r.meals || []).includes(s.meal))) {
       const sc = score(r, stock, soon, used, last[s.meal]);
@@ -994,7 +1026,7 @@ $('autoFill').onclick = async () => {
 // ---------- Compra propuesta a partir del menú ----------
 let proposals = [], listTotalMerc = 0;
 $('proposeBtn').onclick = async () => {
-  const plan = await getPlan();
+  const plan = await getPlanPending();                          // desde hoy hasta el final de la semana elegida
   const need = new Map();
   for (const p of plan) {
     const r = recipes.find(x => x.id === p.recipe_id); if (!r || p.leftover) continue;   // las sobras no se compran
@@ -1005,6 +1037,7 @@ $('proposeBtn').onclick = async () => {
     }
   }
   if (!need.size) return say('El menú no tiene recetas con ingredientes todavía.');
+  $('pTitle').textContent = weekOffset > 0 ? `Compra propuesta: de hoy al final de «${weekLabel()}»` : 'Compra propuesta para el menú';
   const st = await run(sb.from('stock').select('item_id,quantity'));
   const have = new Map(st.map(s => [s.item_id, Number(s.quantity)]));
   const list = await run(sb.from('shopping_list').select('item_id,name,done,est_price,final_price,selected,store_id'));
@@ -1579,7 +1612,7 @@ $('sugMore').onclick = () => sugerir(true);
 async function menuSlots() {
   const rows = await getPlan();
   const empty = { desayuno: 0, comida: 0, cena: 0 };
-  weekDays().forEach(d => MEALS.forEach(m => { if (!rows.some(r => r.day === iso(d) && r.meal === m && (r.title || r.recipe_id))) empty[m]++; }));
+  weekDays().filter(d => iso(d) >= todayIso()).forEach(d => MEALS.forEach(m => { if (!rows.some(r => r.day === iso(d) && r.meal === m && (r.title || r.recipe_id))) empty[m]++; }));
   return empty;
 }
 async function menuHint() {
