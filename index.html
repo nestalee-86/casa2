@@ -399,7 +399,7 @@ if (!lib || !cfg) {
 }
 // lock propio: evita que getSession() se quede colgado con el bloqueo de otra pestaña (causa típica de "hay que recargar varias veces")
 const sb = lib.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY, { auth: { lock: async (_name, _timeout, fn) => await fn() } });
-const APP_VERSION = '2.6';                                   // subir este número en cada actualización
+const APP_VERSION = '2.7';                                   // subir este número en cada actualización
 const $ = id => document.getElementById(id);
 document.querySelectorAll('.ver').forEach(e => { e.textContent = 'v' + APP_VERSION; });
 document.title += ' v' + APP_VERSION;
@@ -797,6 +797,14 @@ $('dedupBtn').onclick = async () => {
 
 
 // ---------- SUGERENCIAS DE COMPRA (inventario + hábitos de compra) ----------
+const tokStems = name => [...new Set(norm(name).split(/[^a-z0-9]+/).filter(t => t.length > 2).map(t => t.replace(/(es|s)$/, '')))];
+// 'same' = mismas palabras ("Huevo"/"Huevos"); 'part' = uno contiene al otro ("Huevos"/"Huevos camperos L")
+function relatedItems(a, b) {
+  const A = tokStems(a), B = tokStems(b); if (!A.length || !B.length) return null;
+  const [sm, lg] = A.length <= B.length ? [A, B] : [B, A];
+  if (!sm.every(t => lg.includes(t))) return null;
+  return A.length === B.length ? 'same' : 'part';
+}
 let sugRows = [];
 $('sugBtn').onclick = async () => {
   $('sugBtn').disabled = true; say('Calculando…', true);
@@ -822,16 +830,31 @@ $('sugBtn').onclick = async () => {
       if (l.unit_price) h.lastPrice = Number(l.unit_price);
       hist.set(l.item_id, h);
     }
-    const ids = new Set([...hist.keys(), ...its.filter(i => Number(i.min_stock) > 0).map(i => i.id)]);
+    // Productos casi iguales ("Huevo"/"Huevos") se tratan como uno; los parecidos ("Huevos"/"Huevos camperos") se avisan
+    const all = [...itemMap.values()], root = new Map(all.map(i => [i.id, i.id]));
+    const find = x => { while (root.get(x) !== x) x = root.get(x); return x; };
+    const relOf = new Map();                                         // id -> productos parecidos
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+      const r = relatedItems(all[i].name, all[j].name); if (!r) continue;
+      if (r === 'same') root.set(find(all[j].id), find(all[i].id));
+      else { (relOf.get(all[i].id) || relOf.set(all[i].id, []).get(all[i].id)).push(all[j]); (relOf.get(all[j].id) || relOf.set(all[j].id, []).get(all[j].id)).push(all[i]); }
+    }
+    const groups = new Map(); all.forEach(i => { const r = find(i.id); (groups.get(r) || groups.set(r, []).get(r)).push(i); });
     const out = [], now = Date.now(), f2 = n => +Number(n).toFixed(2);
-    for (const id of ids) {
-      const it = itemMap.get(id); if (!it || inList.has(id) || (it.catalog_product_id && inList.has(it.catalog_product_id))) continue;
-      const h = hist.get(id), q = stock.get(id) || 0, min = Number(it.min_stock) || 0;
-      const days = h ? [...h.byDay.keys()].sort() : [];
-      const count = days.length, last = days.at(-1);
+    for (const members of groups.values()) {
+      const mids = members.map(m => m.id);
+      const hs = mids.map(id => hist.get(id)).filter(Boolean);
+      const min = Math.max(...members.map(m => Number(m.min_stock) || 0));
+      if (!hs.length && !(min > 0)) continue;
+      const q = mids.reduce((t, id) => t + (stock.get(id) || 0), 0);
+      const it = members.slice().sort((a, b) => (stock.get(b.id) || 0) - (stock.get(a.id) || 0) || (hist.has(b.id) - hist.has(a.id)))[0];
+      if (mids.some(id => inList.has(id)) || members.some(m => m.catalog_product_id && inList.has(m.catalog_product_id))) continue;
+      const byDay = new Map(); hs.forEach(h => h.byDay.forEach((v, d) => byDay.set(d, (byDay.get(d) || 0) + v)));
+      const lastPrice = hs.map(h => h.lastPrice).filter(Boolean).at(-1) ?? null;
+      const days = [...byDay.keys()].sort(), count = days.length, last = days.at(-1);
       const since = last ? (now - new Date(last)) / 864e5 : null;
       const avgInt = count > 1 ? (new Date(last) - new Date(days[0])) / 864e5 / (count - 1) : null;
-      const avgQty = count ? [...h.byDay.values()].reduce((a, b) => a + b, 0) / count : 1;
+      const avgQty = count ? [...byDay.values()].reduce((a, b) => a + b, 0) / count : 1;
       const typical = avgQty * (it.unit === 'ud' && Number(it.pack_size) > 1 ? Number(it.pack_size) : 1);   // aprox. en la unidad del producto
       let pr = 0, why = '';
       if (min > 0 && q < min) { pr = 100; why = `Te quedan ${f2(q)} ${it.unit} y tu mínimo es ${min}`; }
@@ -839,7 +862,10 @@ $('sugBtn').onclick = async () => {
       else if (count >= 2 && since >= avgInt * 0.9 && q > 0 && q <= typical * 0.5) { pr = 60; why = `Lo compras cada ~${Math.round(avgInt)} días (hace ${Math.round(since)}) y te queda poco (${f2(q)} ${it.unit})`; }
       else if (q <= 0.0005 && count === 1 && since >= 7) { pr = 40; why = `Lo compraste una vez (hace ${Math.round(since)} días) y ya no queda`; }
       if (!pr) continue;
-      out.push({ it, pr, why, qty: avgQty >= 1 ? Math.max(1, Math.round(avgQty)) : 1, lastPrice: h?.lastPrice ?? null, prodId: it.catalog_product_id || aliasProd.get(id) || null });
+      // ¿hay otro producto parecido con existencias? Puede ser el mismo producto duplicado
+      const sim = (relOf.get(it.id) || []).filter(x => (stock.get(x.id) || 0) > 0 && !mids.includes(x.id)).sort((a, b) => (stock.get(b.id) || 0) - (stock.get(a.id) || 0))[0] || null;
+      if (sim && pr < 100) pr = Math.min(pr, 30);
+      out.push({ it, sim, pr, why, qty: avgQty >= 1 ? Math.max(1, Math.round(avgQty)) : 1, lastPrice, prodId: it.catalog_product_id || aliasProd.get(it.id) || null });
     }
     const pids = [...new Set(out.map(o => o.prodId).filter(Boolean))];
     const prods = new Map((pids.length ? await run(sb.from('catalog_products').select('*').in('id', pids)) : []).map(p => [p.id, p]));
@@ -852,7 +878,15 @@ $('sugBtn').onclick = async () => {
         return { ...o, chk, qty, price, li: el('li', { style: 'display:block' },
           el('div', { className: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' },
             el('label', {}, chk, ' ', el('strong', { textContent: o.prod?.name || o.it.name })), el('span', { className: 'row', style: 'gap:6px;flex-wrap:nowrap' }, qty, el('span', { className: 'mute', textContent: price ? '≈ ' + eur(price) : '' }))),
-          el('div', { className: o.pr >= 60 ? '' : 'mute', style: 'font-size:.85rem', textContent: (o.pr >= 60 ? '' : '(posible) ') + o.why + (o.prod ? '' : ' · sin producto de Mercadona enlazado') })) };
+          el('div', { className: o.pr >= 60 ? '' : 'mute', style: 'font-size:.85rem', textContent: (o.pr >= 60 ? '' : '(posible) ') + o.why + (o.prod ? '' : ' · sin producto de Mercadona enlazado') }),
+          o.sim ? el('div', { className: 'soon', style: 'font-size:.85rem' }, `⚠ Tienes «${o.sim.name}» con ${+Number(stock.get(o.sim.id)).toFixed(2)} ${o.sim.unit} en el inventario. ¿Es lo mismo? `,
+            el('button', { className: 'btn ghost', textContent: 'Unir los dos productos', onclick: async () => {
+              const f = toUnit(1, o.it.unit, o.sim.unit, weightOf(o.it.name));
+              if (f === null) return say(`No puedo pasar de ${o.it.unit} a ${o.sim.unit}: cambia antes la unidad de uno de los dos (⚙ en Inventario).`);
+              if (!confirm(`¿Unir «${o.it.name}» dentro de «${o.sim.name}»? Se juntan existencias, recetas e historial de compras.`)) return;
+              await mergeItems(o.it, o.sim, f);
+              await Promise.all([loadInv(), loadRecipes(), loadList()]); $('sugBtn').click();
+            } })) : '') };
       });
     $('sugList').replaceChildren(...(sugRows.length ? sugRows.map(o => o.li)
       : [el('li', { className: 'mute', textContent: `No veo nada que falte (he mirado ${tickets.size} compras). Con más tickets guardados y mínimos en los productos, afino más.` })]));
