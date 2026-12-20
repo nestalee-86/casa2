@@ -121,6 +121,17 @@
         <div id="scanRows" style="display:grid;gap:8px;margin:10px 0"></div>
         <div class="row"><button class="btn" id="scanAdd">Añadir al inventario</button><button class="btn ghost" id="scanCancel">Descartar</button></div>
       </div>
+      <div class="card hidden" id="editCard">
+        <h2>✏️ Editar producto</h2>
+        <div class="row">
+          <input id="eName" placeholder="Nombre">
+          <select id="eUnit"></select>
+          <input id="eMin" type="number" step="any" min="0" placeholder="Mínimo" style="width:90px" title="Si queda menos, te lo sugiero en la compra">
+        </div>
+        <label class="mute" style="display:block;margin:8px 0"><input type="checkbox" id="eConv" checked> Al cambiar de unidad, convertir las cantidades (también las de las recetas)</label>
+        <div class="mute">«Mínimo» = cantidad por debajo de la cual te lo sugiero en la compra. Si el nombre ya existe, te ofrezco unir los dos productos.</div>
+        <div class="row" style="margin-top:8px"><button class="btn" id="eSave">Guardar</button><button class="btn ghost" id="eCancel">Cancelar</button></div>
+      </div>
       <div class="card">
         <h2 id="invTitle">Lo que hay en casa</h2>
         <div class="row" style="margin-bottom:8px">
@@ -178,11 +189,32 @@
         </form>
       </div>
       <div class="card hidden" id="laterCard"><h2>⏭ Pendiente para la próxima compra</h2><ul id="laterList"></ul></div>
+      <details class="card" id="sugDet"><summary><strong>💡 Sugerencias de compra</strong></summary>
+        <div class="mute">Según lo que queda en el inventario, lo que sueles comprar y cada cuánto, y los mínimos que pongas en cada producto (⚙ en Inventario). Mejora con cada ticket que guardes.</div>
+        <div class="row" style="margin:8px 0"><button class="btn" id="sugBtn">Calcular sugerencias</button></div>
+        <ul id="sugList"></ul>
+        <div class="row hidden" id="sugActions"><button class="btn" id="sugAdd">Añadir seleccionadas a la lista</button></div>
+      </details>
       <details class="card"><summary><strong>💾 Listas guardadas</strong></summary><ul id="savedList"></ul></details>
     </div>
 
     <!-- MENÚ -->
     <div id="t-menu" class="hidden">
+      <div class="card hidden" id="cookCard">
+        <h2>🍽 ¿Qué has cocinado ya?</h2>
+        <div class="mute">Confirma las comidas que ya han pasado y descuento los ingredientes del inventario.</div>
+        <ul id="cookList"></ul>
+      </div>
+      <div class="card hidden" id="cookDlg">
+        <h2 id="cookTitle"></h2>
+        <div class="mute" id="cookSub">Desmarca o ajusta lo que realmente has usado.</div>
+        <ul id="cookIngs"></ul>
+        <div class="row" style="margin-top:8px">
+          <button class="btn" id="cookOk">✔ Descontar del inventario</button>
+          <button class="btn ghost" id="cookNoDeduct">Confirmar sin descontar</button>
+          <button class="btn ghost" id="cookCancel">Cancelar</button>
+        </div>
+      </div>
       <div class="card">
         <div class="row" style="flex-wrap:nowrap;margin-bottom:6px">
           <button class="btn ghost" id="wkPrev" title="Semana anterior">◀</button>
@@ -367,7 +399,7 @@ if (!lib || !cfg) {
 }
 // lock propio: evita que getSession() se quede colgado con el bloqueo de otra pestaña (causa típica de "hay que recargar varias veces")
 const sb = lib.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_KEY, { auth: { lock: async (_name, _timeout, fn) => await fn() } });
-const APP_VERSION = '2.5';                                   // subir este número en cada actualización
+const APP_VERSION = '2.6';                                   // subir este número en cada actualización
 const $ = id => document.getElementById(id);
 document.querySelectorAll('.ver').forEach(e => { e.textContent = 'v' + APP_VERSION; });
 document.title += ' v' + APP_VERSION;
@@ -507,7 +539,7 @@ async function addStock(itemId, quantity, location, expires, source) {
 
 let invRows = [];
 async function loadInv() {
-  invRows = await run(sb.from('inventory').select('id,item_id,quantity,location,expires_on,items(name,unit,unit_weight,category)').order('expires_on', { nullsFirst: false }));
+  invRows = await run(sb.from('inventory').select('id,item_id,quantity,location,expires_on,items(id,name,unit,unit_weight,category,min_stock)').order('expires_on', { nullsFirst: false }));
   invRows.forEach(r => { r.items.unit = normUnit(r.items.unit); });
   renderInv();
 }
@@ -534,8 +566,9 @@ function renderInv() {
       const v = prompt(`Cantidad de "${r.items.name}" (${r.items.unit})`, r.quantity); if (v === null) return;
       const n = parseFloat(v.replace(',', '.')); if (!(n >= 0)) return say('Cantidad no válida.');
       await run(n === 0 ? sb.from('inventory').delete().eq('id', r.id) : sb.from('inventory').update({ quantity: n }).eq('id', r.id)); loadInv(); } });
+    const gear = el('button', { className: 'btn ghost', textContent: '⚙', title: 'Editar nombre, unidad y mínimo', onclick: () => openEdit(r) });
     const del = el('button', { className: 'btn ghost', textContent: '✕', onclick: async () => { await run(sb.from('inventory').delete().eq('id', r.id)); loadInv(); } });
-    return el('li', {}, left, el('div', { className: 'row', style: 'justify-content:flex-end' }, cat, minus, edit, del));
+    return el('li', {}, left, el('div', { className: 'row', style: 'justify-content:flex-end' }, cat, minus, edit, gear, del));
   };
   if (!rows.length) { $('invList').replaceChildren(el('li', { className: 'mute', textContent: invRows.length ? 'Nada coincide con la búsqueda.' : 'El inventario está vacío.' })); return; }
   if (!groupKey) { $('invList').replaceChildren(...rows.map(row)); return; }
@@ -573,6 +606,72 @@ $('invForm').onsubmit = async e => {
   await addStock(id, q, $('iLoc').value, $('iExp').value || null, 'manual');
   e.target.reset(); $('iQty').value = 1;
   await Promise.all([loadInv(), loadRecipes()]);
+};
+
+// ---- Editar producto (nombre, unidad, mínimo) ----
+let editing = null;
+function openEdit(r) {
+  editing = { id: r.item_id, name: r.items.name, unit: r.items.unit, min: r.items.min_stock };
+  $('eName').value = r.items.name; $('eUnit').value = r.items.unit; $('eMin').value = Number(r.items.min_stock) || '';
+  $('eConv').checked = true;
+  $('editCard').classList.remove('hidden'); $('editCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+$('eCancel').onclick = () => { editing = null; $('editCard').classList.add('hidden'); };
+// Multiplica las cantidades de un producto (inventario y recetas) por un factor
+async function scaleItem(id, f) {
+  if (f === 1) return;
+  const [inv, ings] = await Promise.all([run(sb.from('inventory').select('id,quantity').eq('item_id', id)), run(sb.from('recipe_ingredients').select('recipe_id,quantity').eq('item_id', id))]);
+  await Promise.all([
+    ...inv.map(x => run(sb.from('inventory').update({ quantity: +(Number(x.quantity) * f).toFixed(3) }).eq('id', x.id))),
+    ...ings.filter(x => x.quantity != null).map(x => run(sb.from('recipe_ingredients').update({ quantity: +(Number(x.quantity) * f).toFixed(3) }).eq('recipe_id', x.recipe_id).eq('item_id', id)))]);
+}
+// Une el producto "from" dentro de "to": existencias, recetas, historial y listas
+async function mergeItems(from, to, f) {
+  const inv = await run(sb.from('inventory').select('*').eq('item_id', from.id));
+  for (const x of inv) await addStock(to.id, +(Number(x.quantity) * f).toFixed(3), x.location, x.expires_on, x.source);
+  await run(sb.from('inventory').delete().eq('item_id', from.id));
+  const ings = await run(sb.from('recipe_ingredients').select('recipe_id,quantity').eq('item_id', from.id));
+  for (const x of ings) {
+    const q = x.quantity == null ? null : +(Number(x.quantity) * f).toFixed(3);
+    const ex = await run(sb.from('recipe_ingredients').select('quantity').eq('recipe_id', x.recipe_id).eq('item_id', to.id).maybeSingle());
+    if (ex) { await run(sb.from('recipe_ingredients').update({ quantity: (Number(ex.quantity) || 0) + (q || 0) }).eq('recipe_id', x.recipe_id).eq('item_id', to.id)); await run(sb.from('recipe_ingredients').delete().eq('recipe_id', x.recipe_id).eq('item_id', from.id)); }
+    else await run(sb.from('recipe_ingredients').update({ item_id: to.id, quantity: q }).eq('recipe_id', x.recipe_id).eq('item_id', from.id));
+  }
+  for (const t of ['purchase_lines', 'ticket_aliases', 'shopping_list', 'saved_list_lines']) await run(sb.from(t).update({ item_id: to.id }).eq('item_id', from.id));
+  if (from.catalog_product_id && !to.catalog_product_id) await run(sb.from('items').update({ catalog_product_id: from.catalog_product_id }).eq('id', to.id));
+  await run(sb.from('items').delete().eq('id', from.id));
+}
+$('eSave').onclick = async () => {
+  if (!editing) return;
+  const e = editing, name = $('eName').value.trim(), unit = $('eUnit').value, min = parseFloat($('eMin').value) || 0, conv = $('eConv').checked;
+  if (!name) return say('Pon un nombre.');
+  $('eSave').disabled = true;
+  try {
+    const w = weightOf(e.name);
+    const other = await run(sb.from('items').select('id,name,unit,catalog_product_id').ilike('name', esc(name)).maybeSingle());
+    if (other && other.id !== e.id) {                                                        // el nombre ya existe -> unir
+      other.unit = normUnit(other.unit);
+      const f = toUnit(1, e.unit, other.unit, w);
+      if (f === null) return say(`No puedo pasar de ${e.unit} a ${other.unit} (necesito el peso por unidad). Cambia antes la unidad de uno de los dos.`);
+      if (!confirm(`Ya existe «${other.name}» (${other.unit}). ¿Unir «${e.name}» dentro de «${other.name}»?\nSe juntan existencias, recetas e historial, y «${e.name}» desaparece.`)) return;
+      const from = await run(sb.from('items').select('id,catalog_product_id').eq('id', e.id).single());
+      await mergeItems(from, other, f);
+    } else {
+      let f = 1;
+      if (unit !== e.unit && conv) {
+        f = toUnit(1, e.unit, unit, w);
+        if (f === null) {
+          if (!confirm(`No puedo convertir ${e.unit} a ${unit} sin saber cuánto pesa una unidad.\n¿Cambiar solo la unidad, dejando los números como están?`)) return;
+          f = 1;
+        }
+      }
+      await run(sb.from('items').update({ name, unit, min_stock: min }).eq('id', e.id));
+      await scaleItem(e.id, +f.toFixed(6));
+    }
+    editing = null; $('editCard').classList.add('hidden');
+    await Promise.all([loadInv(), loadRecipes(), loadList()]);
+    say('Producto actualizado.', true);
+  } finally { $('eSave').disabled = false; }
 };
 $('invCat').onclick = async () => {
   const its = await run(sb.from('items').select('id,name,category'));
@@ -694,6 +793,85 @@ $('dedupBtn').onclick = async () => {
     await run(sb.from('shopping_list').delete().in('id', x.slice(1).map(r => r.id)));
   }
   await loadList(); say(`${dups.length} producto${dups.length > 1 ? 's' : ''} repetido${dups.length > 1 ? 's' : ''} unido${dups.length > 1 ? 's' : ''}.`, true);
+};
+
+
+// ---------- SUGERENCIAS DE COMPRA (inventario + hábitos de compra) ----------
+let sugRows = [];
+$('sugBtn').onclick = async () => {
+  $('sugBtn').disabled = true; say('Calculando…', true);
+  try {
+    const mk = mercadilloId();
+    const [lines, st, its, al, list] = await Promise.all([
+      run(sb.from('purchase_lines').select('item_id,quantity,unit_price,purchases!inner(purchased_on,store_id)').not('item_id', 'is', null).limit(5000)),
+      run(sb.from('stock').select('item_id,quantity')),
+      run(sb.from('items').select('id,name,unit,pack_size,min_stock,catalog_product_id')),
+      run(sb.from('ticket_aliases').select('item_id,catalog_product_id').not('catalog_product_id', 'is', null)),
+      run(sb.from('shopping_list').select('item_id,catalog_product_id').eq('done', false))]);
+    const stock = new Map(st.map(x => [x.item_id, Number(x.quantity)]));
+    const itemMap = new Map(its.map(i => [i.id, { ...i, unit: normUnit(i.unit) }]));
+    const aliasProd = new Map(al.map(a => [a.item_id, a.catalog_product_id]));
+    const inList = new Set(list.flatMap(l => [l.item_id, l.catalog_product_id]).filter(Boolean));
+    // historial por producto: una entrada por fecha de compra (sin mercadillo)
+    const hist = new Map(); let tickets = new Set();
+    for (const l of lines) {
+      if (l.purchases.store_id === mk) continue;
+      const day = l.purchases.purchased_on; tickets.add(day);
+      const h = hist.get(l.item_id) || { byDay: new Map(), lastPrice: null };
+      h.byDay.set(day, (h.byDay.get(day) || 0) + Number(l.quantity || 1));
+      if (l.unit_price) h.lastPrice = Number(l.unit_price);
+      hist.set(l.item_id, h);
+    }
+    const ids = new Set([...hist.keys(), ...its.filter(i => Number(i.min_stock) > 0).map(i => i.id)]);
+    const out = [], now = Date.now(), f2 = n => +Number(n).toFixed(2);
+    for (const id of ids) {
+      const it = itemMap.get(id); if (!it || inList.has(id) || (it.catalog_product_id && inList.has(it.catalog_product_id))) continue;
+      const h = hist.get(id), q = stock.get(id) || 0, min = Number(it.min_stock) || 0;
+      const days = h ? [...h.byDay.keys()].sort() : [];
+      const count = days.length, last = days.at(-1);
+      const since = last ? (now - new Date(last)) / 864e5 : null;
+      const avgInt = count > 1 ? (new Date(last) - new Date(days[0])) / 864e5 / (count - 1) : null;
+      const avgQty = count ? [...h.byDay.values()].reduce((a, b) => a + b, 0) / count : 1;
+      const typical = avgQty * (it.unit === 'ud' && Number(it.pack_size) > 1 ? Number(it.pack_size) : 1);   // aprox. en la unidad del producto
+      let pr = 0, why = '';
+      if (min > 0 && q < min) { pr = 100; why = `Te quedan ${f2(q)} ${it.unit} y tu mínimo es ${min}`; }
+      else if (q <= 0.0005 && count >= 2) { pr = 80; why = `Lo compras cada ~${Math.round(avgInt)} días (última vez hace ${Math.round(since)}) y ya no te queda`; }
+      else if (count >= 2 && since >= avgInt * 0.9 && q > 0 && q <= typical * 0.5) { pr = 60; why = `Lo compras cada ~${Math.round(avgInt)} días (hace ${Math.round(since)}) y te queda poco (${f2(q)} ${it.unit})`; }
+      else if (q <= 0.0005 && count === 1 && since >= 7) { pr = 40; why = `Lo compraste una vez (hace ${Math.round(since)} días) y ya no queda`; }
+      if (!pr) continue;
+      out.push({ it, pr, why, qty: avgQty >= 1 ? Math.max(1, Math.round(avgQty)) : 1, lastPrice: h?.lastPrice ?? null, prodId: it.catalog_product_id || aliasProd.get(id) || null });
+    }
+    const pids = [...new Set(out.map(o => o.prodId).filter(Boolean))];
+    const prods = new Map((pids.length ? await run(sb.from('catalog_products').select('*').in('id', pids)) : []).map(p => [p.id, p]));
+    out.forEach(o => { o.prod = prods.get(o.prodId) || null; });
+    sugRows = out.filter(o => !(o.prod && inList.has(o.prod.id))).sort((a, b) => b.pr - a.pr || a.it.name.localeCompare(b.it.name, 'es'))
+      .map(o => {
+        const chk = el('input', { type: 'checkbox', checked: o.pr >= 60 });
+        const qty = el('input', { type: 'number', min: '1', step: '1', value: o.prod && isLoose(o.prod) ? 1 : o.qty, style: 'width:56px', title: 'Cantidad' });
+        const price = o.prod ? Number(o.prod.price) : (o.lastPrice || 0);
+        return { ...o, chk, qty, price, li: el('li', { style: 'display:block' },
+          el('div', { className: 'row', style: 'justify-content:space-between;flex-wrap:nowrap' },
+            el('label', {}, chk, ' ', el('strong', { textContent: o.prod?.name || o.it.name })), el('span', { className: 'row', style: 'gap:6px;flex-wrap:nowrap' }, qty, el('span', { className: 'mute', textContent: price ? '≈ ' + eur(price) : '' }))),
+          el('div', { className: o.pr >= 60 ? '' : 'mute', style: 'font-size:.85rem', textContent: (o.pr >= 60 ? '' : '(posible) ') + o.why + (o.prod ? '' : ' · sin producto de Mercadona enlazado') })) };
+      });
+    $('sugList').replaceChildren(...(sugRows.length ? sugRows.map(o => o.li)
+      : [el('li', { className: 'mute', textContent: `No veo nada que falte (he mirado ${tickets.size} compras). Con más tickets guardados y mínimos en los productos, afino más.` })]));
+    $('sugActions').classList.toggle('hidden', !sugRows.length);
+    say('');
+  } catch (err) { say('No se pudieron calcular las sugerencias: ' + (err.message || err)); }
+  finally { $('sugBtn').disabled = false; }
+};
+$('sugAdd').onclick = async () => {
+  const chosen = sugRows.filter(o => o.chk.checked);
+  if (!chosen.length) return say('Marca alguna sugerencia.');
+  let merged = 0;
+  for (const o of chosen) {
+    const q = Math.max(1, parseFloat(o.qty.value) || 1);
+    if (!(await addToList({ name: o.prod?.name || o.it.name, quantity: q, unit: 'ud', store_id: mercadonaId(), item_id: o.it.id,
+      catalog_product_id: o.prod?.id ?? null, weighed: o.prod ? isLoose(o.prod) : false, est_price: +(o.price * q).toFixed(2) }))) merged++;
+  }
+  sugRows = sugRows.filter(o => !o.chk.checked); $('sugList').replaceChildren(...sugRows.map(o => o.li)); $('sugActions').classList.toggle('hidden', !sugRows.length);
+  await loadList(); say(`${chosen.length - merged} productos añadidos a la lista` + (merged ? ` y ${merged} sumados a líneas existentes.` : '.'), true);
 };
 
 // ---------- LISTA DEL MERCADILLO (sin ticket: precio a mano y al inventario) ----------
@@ -909,7 +1087,7 @@ $('wkNextWeek').onclick = () => setWeek(1);
 
 const SKIPS = ['🚫 Comemos fuera', '🚫 No estamos', '🚫 No hace falta'];   // huecos que no hay que planificar ni comprar
 const isSkip = t => /^🚫/.test(t || '');
-const setSlot = (day, meal, title) => run(sb.from('meal_plan').upsert({ day, meal, title, recipe_id: null, leftover: false }, { onConflict: 'day,meal' }));
+const setSlot = (day, meal, title) => run(sb.from('meal_plan').upsert({ day, meal, title, recipe_id: null, leftover: false, consumed: false }, { onConflict: 'day,meal' }));
 const miniSel = (title, ...opts) => el('select', { title, style: 'appearance:none;-webkit-appearance:none;width:26px;padding:4px 0;text-align:center;flex:none;cursor:pointer;color:var(--mute)' },
   el('option', { value: '', textContent: '⋯' }), ...opts);
 async function loadMenu() {
@@ -931,22 +1109,24 @@ async function loadMenu() {
     cells.push(el('span', { style: 'display:flex;align-items:center;gap:2px;' + (iso(d) === todayIso() ? 'font-weight:700;color:var(--acc)' : '') },
       d.toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric' }), dayOpt));
     MEALS.forEach(m => {
-      const title = get(d, m), skip = isSkip(title);
+      const slot = rows.find(r => r.day === iso(d) && r.meal === m), title = slot?.title || '', skip = isSkip(title), done = !!slot?.consumed;
       const inp = el('input', {
-        value: title, placeholder: '—', style: 'flex:1;min-width:0;width:auto' + (skip ? ';background:#eee;color:var(--mute);font-style:italic' : ''),
+        value: title, placeholder: '—', style: 'flex:1;min-width:0;width:auto' + (skip ? ';background:#eee;color:var(--mute);font-style:italic' : done ? ';background:#e3f3e8' : ''),
         onchange: async () => {
           const v = inp.value.trim();
           const leftover = /\(sobras\)\s*$/i.test(v);                 // "Fideos (sobras)" = recetas repetidas
           const base = v.replace(/\s*\(sobras\)\s*$/i, '');
           const rec = recipes.find(r => r.name.toLowerCase() === base.toLowerCase());
-          await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: v, recipe_id: rec?.id ?? null, leftover: leftover && !!rec }, { onConflict: 'day,meal' }));
+          await run(sb.from('meal_plan').upsert({ day: iso(d), meal: m, title: v, recipe_id: rec?.id ?? null, leftover: leftover && !!rec, consumed: false }, { onConflict: 'day,meal' }));
         }
       });
       inp.setAttribute('list', 'recipeNames');
       const sel = miniSel('No hace falta (comemos fuera, no estamos…)', ...SKIPS.map(x => el('option', { value: x, textContent: x })),
-        el('option', { value: '-', textContent: '↺ Vaciar hueco' }));
+        el('option', { value: '-', textContent: '↺ Vaciar hueco' }),
+        ...(slot?.recipe_id && !slot.leftover && !done ? [el('option', { value: 'cook', textContent: '✓ Confirmar que se cocinó' })] : []));
       sel.onchange = async () => {
         const v = sel.value; if (!v) return;
+        if (v === 'cook') { sel.value = ''; return openCook(slot); }
         if (v === '-') await run(sb.from('meal_plan').delete().eq('day', iso(d)).eq('meal', m)); else await setSlot(iso(d), m, v);
         loadMenu();
       };
@@ -954,7 +1134,7 @@ async function loadMenu() {
     });
   });
   $('menuGrid').replaceChildren(...cells);
-  menuHint();
+  menuHint(); loadCookPending();
 }
 $('clearWeek').onclick = async () => {
   if (!confirm(`¿Vaciar todo el menú de la semana: ${weekLabel()}?`)) return;
@@ -1697,6 +1877,65 @@ async function sugerir(more) {
 $('sugForm').onsubmit = e => { e.preventDefault(); sugerir(false); };
 $('sugMore').onclick = () => sugerir(true);
 
+
+// ---------- Confirmar lo cocinado y descontar del inventario ----------
+let cooking = null;
+async function loadCookPending() {
+  try {
+    const t = todayIso(), from = iso(new Date(Date.now() - 14 * 864e5));
+    const rows = await run(sb.from('meal_plan').select('*').lte('day', t).gte('day', from).eq('consumed', false).eq('leftover', false).not('recipe_id', 'is', null).order('day', { ascending: false }));
+    $('cookCard').classList.toggle('hidden', !rows.length);
+    $('cookList').replaceChildren(...rows.map(p => el('li', {},
+      el('div', {}, el('strong', { textContent: p.title }), el('div', { className: 'mute', textContent: `${new Date(p.day + 'T12:00').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'short' })} · ${p.meal}` })),
+      el('button', { className: 'btn', textContent: '✓ Confirmar', onclick: () => openCook(p) }))));
+  } catch { $('cookCard').classList.add('hidden'); }          // sin la columna "consumed" (falta migracion_v26.sql) no se muestra
+}
+async function openCook(p) {
+  const r = recipes.find(x => x.id === p.recipe_id);
+  if (!r) return say('Esa receta ya no existe.');
+  if (!r.recipe_ingredients.length) return say('Esa receta no tiene ingredientes que descontar.');
+  const st = await run(sb.from('stock').select('item_id,quantity').in('item_id', r.recipe_ingredients.map(i => i.item_id)));
+  const have = new Map(st.map(s => [s.item_id, Number(s.quantity)]));
+  cooking = { p, r, rows: r.recipe_ingredients.map(i => {
+    const stockQ = have.get(i.item_id) || 0, need = Number(i.quantity) || 0;
+    const chk = el('input', { type: 'checkbox', checked: stockQ > 0 });
+    const qty = el('input', { type: 'number', step: 'any', min: '0', value: +Math.min(need || stockQ, stockQ).toFixed(3), style: 'width:80px' });
+    return { i, chk, qty, li: el('li', {}, el('label', {}, chk, ` ${i.items.name}`),
+      el('span', { className: 'row', style: 'gap:6px;flex-wrap:nowrap' }, qty, el('span', { className: 'mute', textContent: `${i.items.unit} (hay ${+stockQ.toFixed(2)}${need ? ', receta ' + need : ''})` }))) };
+  }) };
+  $('cookTitle').textContent = `¿Qué has usado en «${r.name}»?`;
+  $('cookIngs').replaceChildren(...cooking.rows.map(x => x.li));
+  $('cookDlg').classList.remove('hidden'); $('cookDlg').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+// Resta del inventario empezando por lo que antes caduca
+async function deductStock(itemId, qty) {
+  const rows = await run(sb.from('inventory').select('id,quantity,expires_on').eq('item_id', itemId).order('expires_on', { ascending: true, nullsFirst: false }));
+  let left = qty;
+  for (const x of rows) {
+    if (left <= 0.0005) break;
+    const take = Math.min(Number(x.quantity), left), rest = +(Number(x.quantity) - take).toFixed(3);
+    await run(rest <= 0.0005 ? sb.from('inventory').delete().eq('id', x.id) : sb.from('inventory').update({ quantity: rest }).eq('id', x.id));
+    left -= take;
+  }
+  return Math.max(0, left);
+}
+const closeCook = () => { cooking = null; $('cookDlg').classList.add('hidden'); };
+$('cookCancel').onclick = closeCook;
+async function finishCook(deduct) {
+  if (!cooking) return;
+  $('cookOk').disabled = $('cookNoDeduct').disabled = true;
+  try {
+    let missing = 0;
+    if (deduct) for (const x of cooking.rows) { const q = parseFloat(x.qty.value); if (x.chk.checked && q > 0) missing += (await deductStock(x.i.item_id, q)) > 0 ? 1 : 0; }
+    await run(sb.from('meal_plan').update({ consumed: true }).eq('id', cooking.p.id));
+    closeCook();
+    await Promise.all([loadMenu(), loadInv()]);
+    say(deduct ? 'Inventario actualizado.' + (missing ? ` En ${missing} ingrediente${missing > 1 ? 's' : ''} había menos de lo indicado: lo he dejado a 0.` : '') : 'Comida confirmada.', true);
+  } finally { $('cookOk').disabled = $('cookNoDeduct').disabled = false; }
+}
+$('cookOk').onclick = () => finishCook(true);
+$('cookNoDeduct').onclick = () => finishCook(false);
+
 // ---------- MENÚ CON IA (aprovechamiento + batch cooking) ----------
 async function menuSlots() {
   const rows = await getPlan();
@@ -1763,6 +2002,7 @@ $('menuAiAdd').onclick = async () => {
 };
 
 $('mkUnit').replaceChildren(...UNIT_OPTS());   // aquí ya existe UNITS
+$('eUnit').replaceChildren(...UNIT_OPTS());
 setIngredients([]);
 boot();
 </script>
